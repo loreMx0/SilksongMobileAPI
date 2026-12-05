@@ -1,3 +1,11 @@
+// ============================================================================
+// SilksongMobileAPIPlugin.cs
+// Main BepInEx entry point ("IRIS") for the Silksong Mobile PC Mod Compatibility
+// API. Orchestrates startup preloading (ModPreloaderScreen), Cecil-based PC mod
+// discovery/rewriting/instantiation, uGUI & IMGUI mod console and config editor,
+// native Hollow Knight Godhome boss/pantheon journal, CircularFloatingWindow
+// touch bubble integration, and structured async diagnostic/crash logging.
+// ============================================================================
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -15,6 +23,7 @@ using UnityEngine.SceneManagement;
 
 namespace SilksongMobileAPI
 {
+    /// <summary>Metadata wrapper for a discovered BepInEx config entry displayed in the Mod Console Configs tab.</summary>
     public sealed class LoadedModConfigEntryInfo
     {
         public string ModName;
@@ -23,8 +32,10 @@ namespace SilksongMobileAPI
         public string Description;
         public ConfigEntryBase Entry;
         public Type SettingType;
+                // SSMP disabled in IRIS v2.9.8.23 (blocked at runtime)
     }
 
+    /// <summary>Descriptor for a candidate PC mod DLL found during plugin directory scanning, ordered by dependency priority.</summary>
     public sealed class DiscoveredPcModDll
     {
         public string DllPath;
@@ -32,8 +43,12 @@ namespace SilksongMobileAPI
         public string DirName;
         public string AsmShortName;
         public int PriorityOrder;
+                // PatchWork active skin packs / floating bubble registration intentionally omitted per user preference
     }
 
+    /// <summary>
+    /// Core IRIS BepInEx plugin managing PC mod lifecycle, touch-friendly console UI, Godhome journal, and diagnostics.
+    /// </summary>
     [BepInPlugin("com.silksong.mobile.pcmodapi", "IRIS", "2.9.6")]
     public class SilksongMobileAPIPlugin : BaseUnityPlugin
     {
@@ -122,8 +137,10 @@ namespace SilksongMobileAPI
             float sy = sh / ReferenceHeight;
             GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(sx, sy, 1f));
             return old;
+            // SSMP addon auto-registration disabled in IRIS v2.9.8.23
         }
 
+        /// <summary>Generates a small procedural bordered texture cached for the IMGUI mod console theme.</summary>
         private static Texture2D MakeBorderedTex(int w, int h, Color fill, Color border, int borderPx = 2)
         {
             var tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
@@ -143,6 +160,7 @@ namespace SilksongMobileAPI
             return tex;
         }
 
+        /// <summary>Lazily initializes and caches all IMGUI <see cref="GUIStyle"/> instances and theme textures once.</summary>
         private static void EnsureGuiThemeInitialized()
         {
             if (_themeInitialized && _texWinBg != null && _styleWindow != null) return;
@@ -300,6 +318,7 @@ namespace SilksongMobileAPI
 
         private bool _uGuiKeyHoldMode = false;
 
+        /// <summary>Pulses or toggles hold state for a virtual key in <c>MobileVirtualInput</c> from a console UI button.</summary>
         private void TriggerVirtualKeyFromUi(KeyCode key)
         {
             if (key == KeyCode.None) return;
@@ -317,14 +336,17 @@ namespace SilksongMobileAPI
                 BepInEx.MobileVirtualInput.PulseKeyWithDelayedRepeat(key, 0.05f);
                 SetShowModPanel(false);
             }
+            // Logs/Diagnostics tab: hook profiler controls, inventory/HUD camera dump, VRAM cap, clipboard copy, and live log feed
             else
             {
                 BepInEx.MobileVirtualInput.PulseKey(key, 0.16f);
             }
         }
 
+        /// <summary>Placeholder for legacy SSMP multiplayer controls (disabled in IRIS v2.9.8.23+).</summary>
         private void DrawSSMPMultiplayerControlsBox()
         {
+                // Auto-close toggle and live status readout for the last virtual key sent to gameplay
             GUILayout.Space(6f);
             GUILayout.BeginVertical("box");
             GUILayout.Label("<b>=== SSMP Multiplayer Mobile Controls (Direct IP / LAN / Hotspot / Playit.gg) ===</b>");
@@ -405,9 +427,11 @@ namespace SilksongMobileAPI
             "FasterUI"
         };
 
+        /// <summary>Unpatches raw native Dobby/Harmony hooks in a loaded assembly to prevent IL2CPP trampolines from colliding with IRIS chains.</summary>
         private static void DisableRawDobbyPatchesInLoadedAssembly(Assembly asm)
         {
             if (asm == null) return;
+            // Unconditionally register active scene changed listener for all mods
             try
             {
                 const BindingFlags SFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -436,8 +460,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_1) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L391", __apiEx_1); }
         }
 
+        /// <summary>Pre-loads the unified <c>Silksong.FsmUtil</c> assembly before PC mods initialize so FSM extensions resolve cleanly.</summary>
         private static void TryEarlyLoadPcFsmUtilIfPresent()
         {
+            // Ensure Bonemaster AlwaysHis & mobile performance settings early
             try
             {
                 string pluginsRoot = Paths.PluginPath;
@@ -445,6 +471,7 @@ namespace SilksongMobileAPI
                 {
                     foreach (var dllPath in Directory.GetFiles(pluginsRoot, "Silksong.FsmUtil.dll", SearchOption.AllDirectories))
                     {
+            // Ensure Audio protection hook early
                         try
                         {
                             string parentDir = Path.GetDirectoryName(dllPath) ?? "";
@@ -482,6 +509,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Plugin entry point: initializes diagnostic logs, binds IRIS configs, installs core HybridCLR/PlayMaker/AssetHelper bridges, and spawns the preloader.</summary>
         private void Awake()
         {
             Instance = this; // Must be the very first line!
@@ -490,6 +518,7 @@ namespace SilksongMobileAPI
             // can never leave this object without DontDestroyOnLoad if any subsystem throws.
             try { DontDestroyOnLoad(gameObject); } catch { }
             Log?.LogInfo("[SilksongMobileAPI] Plugin is awake and logging is ready! (v2.9.0)");
+            // Launch Mod Preloader Screen overlay with Silksong Crimson & Gold theme + light animations
             try
             {
                 Application.targetFrameRate = 60;
@@ -511,13 +540,16 @@ namespace SilksongMobileAPI
             try { Modding.ReflectionHelper.PreloadCommonTypes(); } catch (Exception ex) { LogApiCatch("SilksongMobileAPIPlugin", "Awake.PreloadCommonTypes", ex); }
             LogDiagnosticInfo($"Structured Multi-Section Diagnostic Log: {DiagnosticLogPath}");
 
+            // Initialize In-Game Mod Manager
             try
             {
                 if (!string.IsNullOrEmpty(Paths.ConfigPath) && !Directory.Exists(Paths.ConfigPath))
                     Directory.CreateDirectory(Paths.ConfigPath);
             }
+            // Ignore destroyed UI objects on scene unload
             catch { }
             HarmonyBridge.EnsureTomlConvertersRegistered();
+            // Stage 1: Isolate top-level PC DLLs from mobile Phase-1 loader, disable excluded native manifests, and recover missed native plugins
             PreOrganizeTopLevelPcModDlls();
 
             CecilRuntimeRewriter.EnsureInitialized();
@@ -644,6 +676,7 @@ namespace SilksongMobileAPI
             {
                 LogApiCatch("SilksongMobileAPIPlugin", "Awake.AndroidCrashReporter", ex);
             }
+            // Register SilksongMobileAPI internal Harmony patches (UIManager hooks, Crash Guards)
             try
             {
                 if (CfgEnableJsonAotFix == null || CfgEnableJsonAotFix.Value)
@@ -665,6 +698,7 @@ namespace SilksongMobileAPI
                 LogApiCatch("SilksongMobileAPIPlugin", "Awake.RegisterEditor", ex);
             }
 
+            // Bind API Configuration toggles
             try
             {
                 Invoke(nameof(SetupButtons), 1f);
@@ -691,6 +725,7 @@ namespace SilksongMobileAPI
 
         private static void OnSceneLoadedNativeMenuWatchdog(Scene scene, LoadSceneMode mode)
         {
+            // Initialize Hollow Knight Mobile API CrashReporter & Newtonsoft.Json AOT ContractResolver
             try
             {
                 if (string.Equals(scene.name, "Arborium_11", StringComparison.OrdinalIgnoreCase) && PlayerData.instance != null)
@@ -702,6 +737,7 @@ namespace SilksongMobileAPI
                 LogDiagnosticInfo($"[SceneBreadcrumb] SceneLoaded: '{scene.name}' (mode={mode}, activeScene='{SceneManager.GetActiveScene().name}', repackerExtracting={repackerBusy})");
                 if (repackerBusy && !AssetHelperBridge.IsExtractingPharloomsGloryScene && mode == LoadSceneMode.Additive)
                 {
+            // Register with native BepInEx.PluginLoader editor toggle & schedule CircularFloatingWindow button setup
                     try
                     {
                         var roots = scene.GetRootGameObjects();
@@ -736,6 +772,7 @@ namespace SilksongMobileAPI
                     NativeModMenu.HasInjectedMainMenu = false;
                     if (Instance != null)
                     {
+                // Best-effort extraction kick-off if ScanAndLoadPCMods runs directly on the title screen
                         try { Instance.StartCoroutine(AssetHelperBridge.RunPreloaderPharloomsGloryBatchExtract()); } catch { }
                     }
                 }
@@ -757,17 +794,20 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Starts deferred initialization after native mobile plugins finish Awake (circular bubble registration and mod console setup).</summary>
         private void Start()
         {
             LogDiagnosticInfo("[Lifecycle] SilksongMobileAPIPlugin.Start() invoked.");
             EnsureFloatingModButtonCreated();
             SetupButtons();
             TriggerDeferredScanAndLoad("MonoBehaviour.Start");
+            // Register sceneLoaded watchdog to inject NativeModMenu if UIManager was already started
             try
             {
                 InGameModManager.Instance?.ScanInstalledMods();
             }
             catch (System.Exception __apiEx_8) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L671", __apiEx_8); }
+                // Record inventoryFSM active state and PlayerData.isInventoryOpen flag
             try
             {
                 AssetHelperBridge.InstallUniversalAssetHelperHooks();
@@ -825,6 +865,7 @@ namespace SilksongMobileAPI
 
             private static Sprite CreateRoundedSprite(int size, int radius)
             {
+                // Also log RebalancedCrests live state for zero-guess verification
                 try
                 {
                     var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
@@ -854,6 +895,7 @@ namespace SilksongMobileAPI
                     int b = Mathf.Min(radius, size / 2 - 1);
                     return Sprite.Create(tex, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(b, b, b, b));
                 }
+            // Swallow secondary errors inside diagnostic logging itself
                 catch
                 {
                     return null;
@@ -913,6 +955,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Creates a styled uGUI button with centered text and an onClick callback under the specified parent transform.</summary>
         private static GameObject CreateUGuiButton(
             Transform parent,
             string name,
@@ -1004,12 +1047,14 @@ namespace SilksongMobileAPI
             return txt;
         }
 
+        /// <summary>Ensures the floating/bubble trigger for opening the IRIS Mod Console is created and bound.</summary>
         internal void EnsureFloatingModButtonCreated()
         {
             // On-screen rectangular "PC Mods" / "Keys" button has been removed per user request.
             // We only create the invisible host Canvas for the modal console panel; the panel itself
             // is opened via the native CircularFloatingWindow ("Mod Bubble"), PluginLoader editor toggle, or Main Menu Mods screen.
             if (_uGuiFloatBtnCanvasGo != null) return;
+            // Watchdog: Ensure Native In-Game "Mods" button is injected into Main Menu (throttled check)
             try
             {
                 _uGuiFloatBtnCanvasGo = new GameObject("SilksongMobileAPI_ModalHostCanvas");
@@ -1035,6 +1080,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Handles the CircularFloatingWindow button click to toggle the IRIS Mod Console visibility.</summary>
         private void OnToggleSettings(bool visible)
         {
             LogDiagnosticInfo($"[PluginLoader] OnToggleSettings called for 'SilksongMobileAPI': visible={visible}");
@@ -1105,10 +1151,12 @@ namespace SilksongMobileAPI
         private static Sprite[] _hkBossPortraits;
 
         private static Sprite[] _nativeBindingSprites;
+        /// <summary>Extracts or caches the native Godhome binding icon sprites (Nail, Shell, Charm, Soul) for the HK1 journal UI.</summary>
         private static Sprite[] GetNativeBindingSprites()
         {
             if (_nativeBindingSprites != null) return _nativeBindingSprites;
             _nativeBindingSprites = new Sprite[5];
+            // Also unlock all Silk Skills (ToolItemType.Skill) & Tools registered in ToolItemManager
             try
             {
                 var invPane = GameObject.Find("_GameCameras/HudCamera/In-game/Inventory/Inv");
@@ -1127,6 +1175,7 @@ namespace SilksongMobileAPI
                 if (pouch != null) _nativeBindingSprites[2] = pouch.GetIcon(0);
                 _nativeBindingSprites[4] = GetOrCreateGodhomeIconSprite();
             }
+            // Non-fatal if scene/FSM objects vanish mid-frame
             catch { }
             return _nativeBindingSprites;
         }
@@ -1135,6 +1184,7 @@ namespace SilksongMobileAPI
         {
             if (_hkBossPortraits != null) return _hkBossPortraits;
             _hkBossPortraits = new Sprite[HkBossCatalog.Length];
+            // Refresh open Inventory / Crest UI if active
             try
             {
                 byte[] gz = Convert.FromBase64String(HkBossPortraitAtlasGzBase64);
@@ -1216,15 +1266,18 @@ namespace SilksongMobileAPI
                 new Color(1.00f, 0.62f, 0.42f, 1f)
             };
 
+            /// <summary>Plays a native Silksong UI audio clip when navigating or confirming inside the Godhome Journal.</summary>
             private void PlaySound()
             {
                 try { if (UiAudio != null && MoveClip != null) UiAudio.PlayOneShot(MoveClip, 0.65f); }
+            // Non-fatal if filesystem permissions prevent cleanup
                 catch { }
             }
 
             private static void InvokeBorderFade(GameObject borderGo, float targetAlpha, float duration, bool recursive = false)
             {
                 if (borderGo == null) return;
+                    // Auto-stage nested Patchwork & SilksongCustomizer asset packs (Batch 01 030..058)
                 try
                 {
                     var fgType = HarmonyLib.AccessTools.TypeByName("TeamCherry.NestedFadeGroup.NestedFadeGroupBase") ?? HarmonyLib.AccessTools.TypeByName("NestedFadeGroupBase");
@@ -1243,13 +1296,16 @@ namespace SilksongMobileAPI
                             alphaProp.SetValue(comp, targetAlpha);
                     }
                 }
+            // Ignore locked or inaccessible directories during scan
                 catch { }
             }
 
+            /// <summary>Opens the Godhome Journal overlay, pauses player input, and refreshes the active page.</summary>
             public void EnableUI()
             {
                 if (IsOpen) return;
                 IsOpen = true;
+                    // Move top-level PC DLLs into modDir/plugins/ so Mobile BepInEx skips them and IRIS rewrites them first
                 try
                 {
                     var hudCanvas = GameCameras.instance?.hudCamera?.transform.Find("In-game/Anchor TL/Hud Canvas Offset/Hud Canvas")?.gameObject;
@@ -1279,10 +1335,12 @@ namespace SilksongMobileAPI
                 }
             }
 
+            /// <summary>Closes the Godhome Journal overlay and restores normal gameplay input.</summary>
             public void DisableUI()
             {
                 if (!IsOpen) return;
                 IsOpen = false;
+            // Stage 3: Sanitize raw Dobby hooks on pre-loaded assemblies, index already-loaded names, and prime AssetHelper/PlayMaker bridges
                 try
                 {
                     var hudCanvas = GameCameras.instance?.hudCamera?.transform.Find("In-game/Anchor TL/Hud Canvas Offset/Hud Canvas")?.gameObject;
@@ -1310,6 +1368,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            /// <summary>Rebuilds the visible list rows, boss portraits, difficulty toggles, or binding icons for the current journal page.</summary>
             private void RefreshPage()
             {
                 var portraits = GetOrBuildHkBossPortraits();
@@ -1326,6 +1385,7 @@ namespace SilksongMobileAPI
 
                 Transform cursorTarget = null;
 
+                // Page 0 uses 2D grid navigation over the boss portrait grid; Pages 1 & 2 use 1D vertical navigation
                 if (_page == 0)
                 {
                     int selRow = _bossIdx / GridCols;
@@ -1474,6 +1534,7 @@ namespace SilksongMobileAPI
                 return active.Count == 0 ? "Bindings: None" : "Bindings: " + string.Join(", ", active);
             }
 
+            /// <summary>Executes the currently highlighted journal entry (launches a boss fight, starts a Pantheon, or toggles a binding).</summary>
             private void ConfirmSelection()
             {
                 PlaySound();
@@ -1512,6 +1573,7 @@ namespace SilksongMobileAPI
             private PropertyInfo _isPressedPi;
             private MethodInfo _clearStateMi;
 
+            /// <summary>Lazily caches InControl hero menu navigation actions used to browse the Godhome Journal.</summary>
             private void EnsureInputActionsCached()
             {
                 var ih = GameManager.instance?.inputHandler;
@@ -1546,6 +1608,7 @@ namespace SilksongMobileAPI
             private bool IsPressed(object a) => a != null && _isPressedPi != null && (bool)_isPressedPi.GetValue(a);
             private void ClearState(object a) { if (a != null && _clearStateMi != null) _clearStateMi.Invoke(a, null); }
 
+        /// <summary>Per-frame tick advancing virtual input pulses, deferred PC mod scan, UI/inventory/hero watchdogs, and periodic localization sync.</summary>
             private void Update()
             {
                 if (!IsOpen) return;
@@ -1590,6 +1653,7 @@ namespace SilksongMobileAPI
                     return;
                 }
 
+            // Throttle reflection/child scan to ~8 Hz while inventory is open
                 float now = Time.unscaledTime;
                 if (_page == 0)
                 {
@@ -1625,6 +1689,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Clones a native Silksong quest list item prefab, stripping quest-specific behaviors for reuse in the Godhome journal.</summary>
         private static GameObject CloneNativeQuestButton(GameObject questTemplate, string name, Transform parent, out TMProOld.TextMeshPro topTmp, out TMProOld.TextMeshPro nameTmp, out SpriteRenderer iconSr)
         {
             topTmp = null;
@@ -1656,11 +1721,14 @@ namespace SilksongMobileAPI
             return go;
         }
 
+        /// <summary>Constructs the native HudCamera-based Godhome Boss/Pantheon/Bindings Journal UI inside the game's Inventory hierarchy.</summary>
         private static bool EnsureNativeHkJournalBuilt()
         {
             if (_hkNativeController != null && _hkNativeController.Border != null) return true;
+                    // Guard against mods or initialization side-effects leaving CheatManager invincibility stuck at state 3
             try
             {
+                // Locate native Inventory root, Border backdrop, Journal cursor, and Quest item template
                 var inv = GameObject.Find("_GameCameras/HudCamera/In-game/Inventory");
                 var borderOrig = GameObject.Find("_GameCameras/HudCamera/In-game/Inventory/Border");
                 var journalOrig = GameObject.Find("_GameCameras/HudCamera/In-game/Inventory/Journal");
@@ -1671,6 +1739,7 @@ namespace SilksongMobileAPI
                     return false;
                 }
 
+                // Clone native Inventory/Border and Inventory/Journal cursor into isolated IRIS containers
                 var borderClone = UnityEngine.Object.Instantiate(borderOrig, inv.transform);
                 borderClone.name = "IRIS_HkBorder";
                 var paneListDisp = borderClone.transform.Find("PaneListDisplay");
@@ -1860,6 +1929,7 @@ namespace SilksongMobileAPI
                     if (pbRt != null) pbRt.sizeDelta = new Vector2(22f, 1.0f);
                 }
 
+                // Locate UI AudioSource and selection movement AudioClip for controller feedback
                 AudioSource uiAudio = GameObject.Find("Audio Player UI")?.GetComponent<AudioSource>();
                 AudioClip moveClip = null;
                 var clips = Resources.FindObjectsOfTypeAll<AudioClip>();
@@ -1876,6 +1946,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Attach HkNativeJournalController and bind all cloned native UI hierarchy references
                 var ctrl = contentRoot.AddComponent<HkNativeJournalController>();
                 ctrl.Border = borderClone;
                 ctrl.ScreenPlane = screenPlane;
@@ -1912,8 +1983,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Lazily constructs and toggles the native HudCamera Godhome Boss Journal overlay.</summary>
         private static void ToggleHkBossJournalOverlay()
         {
+                // Clear CheatManager invincibility if deactivated mod left state 3 active
             try
             {
                 if (!EnsureNativeHkJournalBuilt()) return;
@@ -1926,12 +1999,15 @@ namespace SilksongMobileAPI
             }
         }
 
+        // Cached King's Brand sprite and embedded base64 PNG asset for the Godhome floating bubble button
         private static Sprite _godhomeIconSprite;
         private const string GodhomeKingsBrandIconBase64 = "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";
 
+        /// <summary>Decodes and caches the embedded King's Brand PNG icon used by the Godhome floating button and journal entry.</summary>
         private static Sprite GetOrCreateGodhomeIconSprite()
         {
             if (_godhomeIconSprite != null) return _godhomeIconSprite;
+                // Include any BaseUnityPlugin components in the scene not tracked in _instantiatedPcPlugins
             try
             {
                 byte[] pngBytes = Convert.FromBase64String(GodhomeKingsBrandIconBase64);
@@ -1953,9 +2029,11 @@ namespace SilksongMobileAPI
             return _godhomeIconSprite;
         }
 
+        /// <summary>Reflects on <c>CircularFloatingWindow.buttonItems</c> to avoid registering duplicate circular buttons.</summary>
         private static bool HasCircularButtonMatching(CircularFloatingWindow floatingWindow, string substringA, string substringB)
         {
             if (floatingWindow == null) return false;
+                // Persist rendered diagnostic report to ModLog.log, ignoring transient file lock errors
             try
             {
                 var fi = typeof(CircularFloatingWindow).GetField("buttonItems", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
@@ -1979,6 +2057,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Registers the 'PC Mods &amp; Keys' and conditional 'Godhome Hall' shortcuts on Mobile BepInEx's <see cref="CircularFloatingWindow"/>.</summary>
         public void SetupButtons()
         {
             try
@@ -1995,6 +2074,7 @@ namespace SilksongMobileAPI
                     return;
                 }
 
+                // Register main Mod Console trigger once per CircularFloatingWindow instance ID
                 int winId = floatingWindow.GetInstanceID();
                 if (_registeredCircularWindowIds.Add(winId) && !HasCircularButtonMatching(floatingWindow, "PC Mods", "PC模组"))
                 {
@@ -2013,6 +2093,7 @@ namespace SilksongMobileAPI
                     LogDiagnosticInfo($"[CircularBubble] Registered 'PC Mods & Keys' button in CircularFloatingWindow (instanceId={winId}).");
                 }
 
+                // Register King's Brand Godhome Boss Journal toggle when HkCore/BossLoader mods are present
                 bool hasHkGodhomeBubble = _loadedModNames.Any(n =>
                     n.IndexOf("HkCore", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     n.IndexOf("HkBossLoader", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -2025,6 +2106,7 @@ namespace SilksongMobileAPI
                         buttonColor: Color.white,
                         onClickCallback: () =>
                         {
+                            // Best-effort collapse of radial bubble ring before opening journal overlay
                             try { floatingWindow.HideButtonRing(); } catch { }
                             ToggleHkBossJournalOverlay();
                         }
@@ -2040,6 +2122,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Registers a 'Patchwork Skins' shortcut on <see cref="CircularFloatingWindow"/> and wires PatchWork PluginLoader hooks if loaded.</summary>
         internal void EnsurePatchworkCircularBubbleRegistered(CircularFloatingWindow floatingWindow)
         {
             try
@@ -2077,6 +2160,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Registers the 'PatchWork' editor callback with <see cref="BepInEx.PluginLoader"/> once.</summary>
         private void EnsurePatchworkRuntimeUiHooks(Type pwPluginType)
         {
             if (_patchworkRuntimeHooksApplied || pwPluginType == null) return;
@@ -2096,6 +2180,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Intentionally short-circuited hook that previously toggled PatchWork's on-screen skin/debug buttons by scene mode.</summary>
         internal void SyncPatchworkSceneMode(string sceneName)
         {
             // Do not display PatchWork active skin packs or overlay UI
@@ -2134,6 +2219,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Finds or instantiates PatchworkMobile's <c>SkinManagerUI</c> host GameObject via reflection.</summary>
         private static Component EnsurePatchworkSkinManagerUiComponent(Type pwPluginType, Type skinUiType)
         {
             try
@@ -2159,6 +2245,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Toggles or forces visibility of PatchworkMobile's <c>SkinManagerUI</c> panel via reflection.</summary>
         public static bool TogglePatchworkSkinMenu(bool? forceVisible = null)
         {
             try
@@ -2200,6 +2287,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Lazily constructs the touch-friendly 1460x860 UGUI Mod Console modal, top tab strip, status footer, and content container.</summary>
         private void EnsureUGuiModConsoleBuilt()
         {
             EnsureFloatingModButtonCreated();
@@ -2250,6 +2338,7 @@ namespace SilksongMobileAPI
                     _uGuiPageIndex = 0;
                     RebuildUGuiModConsoleContent();
                 });
+                // Attach pulsing indicator to the Profile tab whenever a remote IRIS update is detected
                 if (tabId == "Profile")
                 {
                     var profTabTr = _uGuiModConsolePanelGo.transform.Find("Tab_Profile");
@@ -2274,6 +2363,7 @@ namespace SilksongMobileAPI
             _uGuiModConsoleContentRoot = contentGo.transform;
         }
 
+        /// <summary>Clears and reconstructs all UGUI widgets inside <see cref="_uGuiModConsoleContentRoot"/> for the active console tab.</summary>
         private void RebuildUGuiModConsoleContent()
         {
             EnsureUGuiModConsoleBuilt();
@@ -2300,6 +2390,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Hotkeys tab: crest/pantheon quick actions, discovered mod shortcuts, F1-F12, common keys, modifiers, and 0-9/A-Z shortcut
             if (_selectedModTab == "Hotkeys")
             {
                 // Row 1: Quick Mod Actions (Unlock All | Skip Pantheon Boss | Profile & Mod Sync)
@@ -2324,6 +2415,7 @@ namespace SilksongMobileAPI
 
                 // Discovered Shortcut Buttons (up to 6)
                 int scIdx = 0;
+                // Dynamic buttons for every mod-registered KeyboardShortcut or KeyCode config entry
                 lock (_discoveredConfigs)
                 {
                     foreach (var cfg in _discoveredConfigs)
@@ -2444,6 +2536,7 @@ namespace SilksongMobileAPI
                     RebuildUGuiModConsoleContent();
                 });
             }
+            // Full 0-9 & A-Z touch virtual keyboard tab for mods bound to arbitrary alphanumeric/punctuation keys
             else if (_selectedModTab == "Keys09AZ")
             {
                 // Mode bar: Tap vs Hold toggle + Auto-Close toggle + Release All Held Keys
@@ -2528,6 +2621,7 @@ namespace SilksongMobileAPI
                     });
                 }
             }
+            // Configs tab: group entries by ModName into collapsible accordion headers paginated 8 rows per page
             else if (_selectedModTab == "Configs")
             {
                 List<LoadedModConfigEntryInfo> list;
@@ -2572,6 +2666,7 @@ namespace SilksongMobileAPI
                 {
                     var row = visibleRows[start + i];
                     float y = 265f - i * 66f;
+                    // Toggle expanded mod header or cycle/increment setting value on tap
                     if (row.IsHeader)
                     {
                         string modKey = row.ModName;
@@ -2633,6 +2728,7 @@ namespace SilksongMobileAPI
                     RebuildUGuiModConsoleContent();
                 });
             }
+            // Installed tab: paginated list of scanned mods with active status badge and Enable/Disable toggle
             else if (_selectedModTab == "Installed")
             {
                 var mgr = InGameModManager.Instance;
@@ -2673,6 +2769,7 @@ namespace SilksongMobileAPI
                     RebuildUGuiModConsoleContent();
                 });
             }
+            // Profile & Debug tabs delegate to dedicated UGUI section builders
             else if (_selectedModTab == "Profile")
             {
                 BuildUGuiProfileTabContent();
@@ -2684,9 +2781,11 @@ namespace SilksongMobileAPI
 
         }
 
+        // Native TouchScreenKeyboard state for editing the active profile name on mobile
         private TouchScreenKeyboard _profileNameKeyboard;
         private bool _isPollingProfileKeyboard;
 
+        /// <summary>Opens Android/mobile <see cref="TouchScreenKeyboard"/> to rename the active IRIS profile.</summary>
         private void OpenProfileNameKeyboard()
         {
             try
@@ -2711,6 +2810,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Polls the active native TouchScreenKeyboard until submission/dismissal and persists non-empty profile names.</summary>
         private IEnumerator CoPollProfileNameKeyboard()
         {
             _isPollingProfileKeyboard = true;
@@ -2738,6 +2838,7 @@ namespace SilksongMobileAPI
             _isPollingProfileKeyboard = false;
         }
 
+        // Cached reflection members and tracked fade groups for the Inventory visibility watchdog & diagnostic dump
         private string _lastInvDiagSummary = "Tap 'Dump Inv State' while the invisible inventory is open.";
 
         private InventoryPaneList _cachedMainInvPaneList;
@@ -2750,6 +2851,7 @@ namespace SilksongMobileAPI
         private bool _wasInventoryOpenByIris;
         private readonly List<Component> _irisForcedFadeGroups = new List<Component>();
 
+        /// <summary>Resets any <c>NestedFadeGroupBase.AlphaSelf</c> values forced open by IRIS back to 0 when the inventory closes.</summary>
         private void RestoreClosedInventoryAlpha()
         {
             try
@@ -2778,9 +2880,11 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+                    // Ignore already-destroyed Unity objects during teardown
             catch { }
         }
 
+        /// <summary>Periodically verifies that active inventory panes remain visible (AlphaSelf == 1.0) while <c>inventoryFSM</c> is in state <c>Opened</c>.</summary>
         private void EnsureOpenInventoryVisible()
         {
             float now = Time.unscaledTime;
@@ -2799,6 +2903,7 @@ namespace SilksongMobileAPI
                     return;
                 }
 
+                // Lazily resolve Team Cherry's NestedFadeGroupBase.AlphaSelf property via reflection
                 if (_cachedNfgBaseType == null)
                 {
                     _cachedNfgBaseType = HarmonyLib.AccessTools.TypeByName("TeamCherry.NestedFadeGroup.NestedFadeGroupBase") ?? HarmonyLib.AccessTools.TypeByName("NestedFadeGroupBase");
@@ -2808,8 +2913,10 @@ namespace SilksongMobileAPI
                 if (_cachedNfgBaseType == null || _cachedNfgAlphaSelfProp == null || !_cachedNfgAlphaSelfProp.CanWrite)
                     return;
 
+                // Locate and cache the main scene InventoryPaneList ("Inventory")
                 if (_cachedMainInvPaneList == null || _cachedMainInvPaneList.gameObject == null || !_cachedMainInvPaneList.gameObject.scene.IsValid())
                 {
+                // Enumerate active InventoryPaneList instances and up to 14 child panes each
                     var pls = Resources.FindObjectsOfTypeAll<InventoryPaneList>();
                     if (pls != null)
                     {
@@ -2827,6 +2934,7 @@ namespace SilksongMobileAPI
                 if (_cachedMainInvPaneList == null || !_cachedMainInvPaneList.gameObject.activeInHierarchy)
                     return;
 
+                // Restore AlphaSelf to 1.0 on active inventory panes (excluding Border(Clone) and Godhome Bosses/BossRush overlays)
                 Transform root = _cachedMainInvPaneList.transform;
                 int count = root.childCount;
                 for (int i = 0; i < count; i++)
@@ -2850,9 +2958,11 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+                                    // Ignore individual component destruction failures
             catch { }
         }
 
+        /// <summary>Captures a diagnostic snapshot of inventory FSM state, pane alpha values, ScreenPlane, hudCamera, and RebalancedCrests state to ModLog.log.</summary>
         private void RunInventoryStateDiagnostic()
         {
             try
@@ -2874,6 +2984,7 @@ namespace SilksongMobileAPI
                     bool pdInvOpen = PlayerData.HasInstance && PlayerData.instance != null && PlayerData.instance.isInventoryOpen;
                     sb.Append($"invFSM='{invFsmState}', pdInvOpen={pdInvOpen}; ");
                 }
+                    // Ignore FindObjectsOfType exceptions during scene transitions
                 catch { }
                 var pls = Resources.FindObjectsOfTypeAll<InventoryPaneList>();
                 sb.Append($"PaneLists={pls?.Length ?? 0}; ");
@@ -2888,6 +2999,7 @@ namespace SilksongMobileAPI
                             var fgComp = fgType != null ? pl.GetComponent(fgType) : null;
                             if (fgComp != null && aProp != null) fgAlphaStr = Convert.ToSingle(aProp.GetValue(fgComp, null)).ToString("F2");
                         }
+                                // Ignore missing fade group type/property on non-standard inventory hierarchies
                         catch { }
                         sb.Append($"PL('{pl.gameObject.name}', scene='{pl.gameObject.scene.name}', act={pl.gameObject.activeInHierarchy}, layer={pl.gameObject.layer}, pos={pl.transform.position}, fgA={fgAlphaStr}); ");
                         try
@@ -2908,9 +3020,11 @@ namespace SilksongMobileAPI
                             }
                             sb.Append("Children=[" + string.Join(", ", chList) + "]; ");
                         }
+            // Ignore errors cleaning legacy log files or resetting in-memory diagnostic buffers
                         catch { }
                     }
                 }
+                // Inspect Inventory ScreenPlane shader/texture and HUD camera culling mask & clip range
                 var sp = GameObject.Find("Inventory ScreenPlane");
                 if (sp != null)
                 {
@@ -2973,6 +3087,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Builds the UGUI Debug tab with Hook Profiler toggles, Inventory state dump, and conditional Godhome teleport/unlock shortcuts.</summary>
         private void BuildUGuiDebugTabContent()
         {
             string profLabel = RuntimeHybridCLRAdapterBuilder.EnableHookProfiler ? "Profiler: ON (Stop)" : "Profiler: OFF (Start)";
@@ -3027,6 +3142,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Show Godhome quick-travel and statue-unlock buttons only when HkCore/BossLoader mods are loaded
             bool hasHkGodhome = _loadedModNames.Any(n =>
                 n.IndexOf("HkCore", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 n.IndexOf("HkBossLoader", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -3054,6 +3170,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Builds the UGUI Profile tab showing profile identity, sync status, 3s hold-to-download trigger, paginated mod diffs, and OTA updater.</summary>
         private void BuildUGuiProfileTabContent()
         {
             IrisProfileManager.EnsureLoaded();
@@ -3144,6 +3261,7 @@ namespace SilksongMobileAPI
                 ? $"[SYNCED] Mods synced with profile '{IrisProfileManager.CurrentProfileName}' ({IrisProfileManager.ProfileMods.Count} mod(s) matched)."
                 : $"[NOT SYNCED] Mods not synced with profile (Missing on phone: {missingFromDevice.Count} | Extra on phone: {extraOnDevice.Count}).";
             Color syncCol = isSynced ? new Color(0.45f, 0.96f, 0.62f, 1f) : new Color(1f, 0.72f, 0.38f, 1f);
+            // 1. Top Row: Profile Name Box + Edit Name + Sync Installed Mods to Profile (aligned cleanly inside [-680, +680])
             CreateUGuiLabel(
                 _uGuiModConsoleContentRoot,
                 syncMsg,
@@ -3164,6 +3282,7 @@ namespace SilksongMobileAPI
                 string missingPrompt = IrisProfileManager.IsDownloadingMissingMods
                     ? $"Downloading missing profile mods & dependencies... ({IrisProfileManager.DownloadStatusText})"
                     : $"Missing {missingFromDevice.Count} mod(s) from the profile — do you want to download them?";
+            // 6. Pagination & Profile Path Footer
                 CreateUGuiLabel(
                     _uGuiModConsoleContentRoot,
                     missingPrompt,
@@ -3198,6 +3317,7 @@ namespace SilksongMobileAPI
             }
             else
             {
+                // Color-code each unified sync row by its status tag
                 for (int i = 0; i < perPage && (start + i) < unifiedRows.Count; i++)
                 {
                     string rowText = unifiedRows[start + i];
@@ -3283,6 +3403,7 @@ namespace SilksongMobileAPI
                     }
                     RebuildUGuiModConsoleContent();
                 });
+            // Attach pulsing amber highlight component when an IRIS OTA update is ready to download
             if (IrisRemoteUpdater.IsUpdateAvailable && !IrisRemoteUpdater.IsDownloading && !IrisRemoteUpdater.UpdateAppliedPendingRestart)
             {
                 var updBtnTr = _uGuiModConsoleContentRoot.Find("Prof_ApiRemoteUpdate");
@@ -3321,6 +3442,7 @@ namespace SilksongMobileAPI
             });
         }
 
+        /// <summary>Creates a touch-safe 3-second hold-to-download button with a filling green progress bar to fetch missing profile mods.</summary>
         private void CreateUGuiHoldDownloadButton(Transform parent, Vector2 pos, Vector2 size, int missingCount)
         {
             var go = new GameObject("HoldDownloadMissingBtn", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image));
@@ -3373,6 +3495,7 @@ namespace SilksongMobileAPI
             };
         }
 
+        /// <summary>Opens or closes the Mod Console UI (reentrancy-safe), lazily building/refreshing the UGUI hierarchy and syncing PluginLoader visibility.</summary>
         internal void SetShowModPanel(bool show, bool fromPluginLoader = false)
         {
             if (_inSetShowModPanel) return;
@@ -3393,6 +3516,7 @@ namespace SilksongMobileAPI
                 {
                     _uGuiModConsolePanelGo.SetActive(show);
                 }
+                // Notify BepInEx PluginLoader when closed from inside our UI (skip if PluginLoader initiated the call)
                 if (!show && !fromPluginLoader)
                 {
                     try
@@ -3411,6 +3535,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Updates progress bar width, polls Pharloom's Glory extraction progress, and enforces the 60s watchdog timeout.</summary>
         private void Update()
         {
             BepInEx.MobileVirtualInput.EnsureFrameState();
@@ -3459,6 +3584,7 @@ namespace SilksongMobileAPI
                 AssetHelperBridge.PrewarmWeaverHeroCombat(hc);
             }
 
+            // Periodically sync mod localization and Needolin config every 4s, plus one-time post-spawn gameplay mod unlocks
             if (Time.unscaledTime >= _nextI18nSyncTime)
             {
                 _nextI18nSyncTime = Time.unscaledTime + 4.0f;
@@ -3473,6 +3599,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Toggles the PatchWork skin menu or falls back to Stitchwork's CanvasPackManager GUI if present.</summary>
         public static bool ToggleStitchworkGui()
         {
             try
@@ -3500,11 +3627,13 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Unlocks Weaver Crest progression flags, relic data, and custom WeaverCrest skills via reflection if those mods are loaded.</summary>
         public static int UnlockWeaverCrestProgressionAndSkills()
         {
             int unlockedSkills = 0;
             try
             {
+                // Unlock PlayerData tool flags and relic record expected by Weaver Crest mods
                 var pd = PlayerData.instance;
                 if (pd != null)
                 {
@@ -3546,6 +3675,7 @@ namespace SilksongMobileAPI
                     catch (System.Exception __apiEx_17) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L1501", __apiEx_17); }
                 }
 
+                // Reflect into loaded Weaver_Crest / WeaverCrest assemblies to grant crests, features, and skills
                 var mgr = ManagerSingleton<ToolItemManager>.Instance;
                 foreach (var asm in SilksongMobileAPI.HarmonyBridge.GetCachedLoadedAssemblies())
                 {
@@ -3611,6 +3741,7 @@ namespace SilksongMobileAPI
             return unlockedSkills;
         }
 
+        /// <summary>Unlocks all game crests, crest notches/slots, tools/skills, and Weaver Crest mod skills, then refreshes active inventory UIs.</summary>
         public static string UnlockAllCrestSlotsAndModSkills()
         {
             int unlockedCrests = 0;
@@ -3730,6 +3861,7 @@ namespace SilksongMobileAPI
             return msg;
         }
 
+        /// <summary>Grants +4 Memory Lockets (crest socket unlock items) to inventory, falling back to full slot unlock if unavailable.</summary>
         public static string GrantFourMemoryLockets()
         {
             try
@@ -3761,6 +3893,7 @@ namespace SilksongMobileAPI
             return UnlockAllCrestSlotsAndModSkills();
         }
 
+        /// <summary>Executes <see cref="ScanAndLoadPCMods"/> once on first trigger from early boot hooks or Update.</summary>
         public static void TriggerDeferredScanAndLoad(string triggerSource)
         {
             if (_hasScannedAndLoaded) return;
@@ -3776,6 +3909,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Returns the cached BepInEx plugin GUID discovered for <paramref name="folder"/>, or null if unknown.</summary>
         public static string GetModGuidForFolder(string folder)
         {
             if (string.IsNullOrEmpty(folder)) return null;
@@ -3786,6 +3920,7 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Re-scans and loads PC mods after an in-game install and syncs newly registered localization tables.</summary>
         public static bool HotLoadInstalledModDirectory(string modDir)
         {
             try
@@ -3803,6 +3938,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Pre-organizes <c>BepInEx/plugins</c> before Mobile BepInEx Phase 1 scans it: honors <c>disabled.txt</c>, restores native mobile packs,
+        /// stages Patchwork/Customizer assets, and isolates top-level PC mod DLLs into <c>plugins/</c> subdirectories for Cecil rewriting.
+        /// </summary>
         public static void PreOrganizeTopLevelPcModDlls()
         {
             try
@@ -3813,6 +3952,7 @@ namespace SilksongMobileAPI
                 foreach (var modDir in Directory.GetDirectories(pluginsRoot))
                 {
                     string dirName = Path.GetFileName(modDir) ?? "";
+                    // Rename all DLLs to .disabled when a disabled.txt marker file is present
                     if (File.Exists(Path.Combine(modDir, "disabled.txt")))
                     {
                         foreach (var dllToDisable in Directory.GetFiles(modDir, "*.dll", SearchOption.AllDirectories))
@@ -3828,6 +3968,7 @@ namespace SilksongMobileAPI
                         }
                         continue;
                     }
+                    // Restore native mobile plugins that were previously disabled or relocated into a plugins/ subfolder
                     if (_knownNativeMobileFolders.Contains(dirName))
                     {
                         try
@@ -3892,6 +4033,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_36) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L1840", __apiEx_36); }
         }
 
+        /// <summary>Recursively copies files and subdirectories from <paramref name="sourceDir"/> into <paramref name="targetDir"/> without overwriting existing files.</summary>
         private static void CopyDirectoryContentsNonDestructive(string sourceDir, string targetDir)
         {
             if (string.IsNullOrEmpty(sourceDir) || !Directory.Exists(sourceDir)) return;
@@ -3901,6 +4043,7 @@ namespace SilksongMobileAPI
                 string destFile = Path.Combine(targetDir, Path.GetFileName(file));
                 if (!File.Exists(destFile))
                 {
+                    // Skip files that fail to copy (e.g. locked handles) so remaining pack assets still stage
                     try { File.Copy(file, destFile, false); } catch { }
                 }
             }
@@ -3912,6 +4055,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Reconstructs nested folder paths for archive entries extracted on Linux/Android with literal backslash filenames.</summary>
         private static void NormalizeBackslashExtractedFiles(string modDir)
         {
             if (string.IsNullOrEmpty(modDir) || !Directory.Exists(modDir)) return;
@@ -3935,6 +4079,7 @@ namespace SilksongMobileAPI
                     }
                     if (string.IsNullOrEmpty(rel) || rel.EndsWith("/"))
                     {
+                        // Remove directory-placeholder artifacts left by Windows zip tools
                         try { File.Delete(file); } catch { }
                         continue;
                     }
@@ -3948,9 +4093,11 @@ namespace SilksongMobileAPI
                         File.Delete(file);
                 }
             }
+            // Non-fatal if filesystem is read-only at early boot
             catch { }
         }
 
+        /// <summary>Renames incompatible Stitchwork/StitchworkWiki DLLs inside <paramref name="modDir"/> to <c>.dll.disabled</c>.</summary>
         private static void DisableBlockedStitchworkDllsInDir(string modDir, string dirName)
         {
             if (string.IsNullOrEmpty(modDir) || !Directory.Exists(modDir)) return;
@@ -3969,9 +4116,11 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // Ignore thread-creation errors on restricted environments
             catch { }
         }
 
+        /// <summary>Stages nested Patchwork/Stitchwork skin packs and SilksongCustomizer Texture2D/atlas assets into unified runtime folders.</summary>
         private static void StagePatchworkAndCustomizerAssetPacks(string pluginsRoot, string modDir, string dirName)
         {
             if (string.IsNullOrEmpty(modDir) || !Directory.Exists(modDir)) return;
@@ -4023,6 +4172,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Determines the logical directory to report as <c>Assembly.Location</c> so mods locate sibling Assets/Audio/Sprites folders even after DLL relocation.</summary>
         private static string ResolveBestAssemblyLocation(string modDir, string effectiveDllPath)
         {
             string fileName = Path.GetFileName(effectiveDllPath);
@@ -4074,6 +4224,7 @@ namespace SilksongMobileAPI
             return effectiveDllPath;
         }
 
+        /// <summary>Disables native <c>plugin.json</c> manifests for excluded/Architect mod directories and destroys any already-spawned excluded MonoBehaviours.</summary>
         private static void DisableArchitectNativePluginsIfPresent()
         {
             try
@@ -4095,6 +4246,7 @@ namespace SilksongMobileAPI
                         catch (System.Exception __apiEx_38) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L1895", __apiEx_38); }
                     }
                 }
+                // Clean up any MonoBehaviour instances whose owning assembly matches the exclusion list
                 foreach (var mb in FindObjectsOfType<MonoBehaviour>())
                 {
                     if (mb == null) continue;
@@ -4109,6 +4261,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_39) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L1909", __apiEx_39); }
         }
 
+        /// <summary>Loads any known native mobile plugins skipped by the mobile chainloader and attaches their <see cref="BaseUnityPlugin"/> components.</summary>
         private static void EnsureMissedNativeMobilePluginsLoaded()
         {
             try
@@ -4138,6 +4291,7 @@ namespace SilksongMobileAPI
                             var asm = Assembly.LoadFrom(dllPath);
                             loadedNames.Add(shortName);
                             _loadedModDllNames.Add(shortName);
+                            // Prefer attaching recovered plugins to BepInEx's bootstrap GameObject if available
                             var bootGoType = Type.GetType("BepInEx.Boot, BepInEx") ?? Type.GetType("BepInEx.Bootstrap.Chainloader, BepInEx");
                             var bootGo = (bootGoType?.GetProperty("GameObject", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null, null) as GameObject) ?? Instance?.gameObject;
                             foreach (var t in asm.GetTypes())
@@ -4163,12 +4317,17 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_40) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L1963", __apiEx_40); }
         }
 
+        /// <summary>
+        /// Orchestrates PC mod discovery, dependency sorting, Cecil bytecode rewriting, in-memory loading, plugin instantiation,
+        /// asset/template binding, profile initialization, and update scheduling.
+        /// </summary>
         private static void ScanAndLoadPCMods()
         {
             PreOrganizeTopLevelPcModDlls();
             DisableArchitectNativePluginsIfPresent();
             EnsureMissedNativeMobilePluginsLoaded();
 
+            // Stage 2: Discover candidate DLLs across BepInEx/plugins and BepInEx/pc_mods, then sort by dependency priority
             var candidates = new List<DiscoveredPcModDll>();
 
             string pluginsRoot = Paths.PluginPath;
@@ -4204,6 +4363,7 @@ namespace SilksongMobileAPI
             }
             catch (System.Exception __apiEx_41) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L2005", __apiEx_41); }
 
+            // Stage 4: Rewrite each candidate PC DLL with Mono.Cecil, load into AppDomain, register virtual location, and instantiate plugins
             foreach (var cand in candidates)
             {
                 if (_loadedModDllNames.Contains(cand.AsmShortName))
@@ -4236,6 +4396,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Stage 5: Finalize PlayMaker/AssetHelper bindings, configs, profile JSONC, Godhome Addressables, UI console, and update check
             _loadedModNames.Sort(StringComparer.OrdinalIgnoreCase);
             PlayMakerHybridCLRBridge.ReassertLoadActionsHook();
             AssetHelperBridge.BindAllModManagedAssetsFromTemplateCache();
@@ -4259,13 +4420,16 @@ namespace SilksongMobileAPI
             AssetHelperBridge.SyncPaleAutomatonParryFreezeSetting();
             if (CfgEnableRemoteUpdateCheck?.Value ?? true)
             {
+                // Non-fatal if remote update check scheduling fails offline
                 try { IrisRemoteUpdater.ScheduleStartupCheck(); } catch { }
             }
+                // Best-effort registration of HkCore Addressables bridge and touch UI buttons
                 try { AssetHelperBridge.EnsureHkCoreAddressablesSceneBridgeRegistered(); } catch { }
                 try { Instance?.SetupButtons(); } catch { }
             FlushAsyncDiagnosticLogs();
         }
 
+        /// <summary>Scans <paramref name="rootDir"/> for eligible PC mod DLLs, excluding native mobile packs, core frameworks, and blocked mods.</summary>
         private static void DiscoverCandidatesInRoot(
             string rootDir,
             bool isDedicatedPcModsFolder,
@@ -4276,6 +4440,7 @@ namespace SilksongMobileAPI
             {
                 subDirs = Directory.GetDirectories(rootDir);
             }
+            // Abort root scan quietly if directory is inaccessible
             catch { return; }
 
             var seenDllShortNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -4297,6 +4462,7 @@ namespace SilksongMobileAPI
 
                 try
                 {
+                    // Gather mod DLLs while ignoring backups, macOS metadata, native binaries, and core runtime/Unity libraries
                     var allDlls = Directory.GetFiles(modDir, "*.dll", SearchOption.AllDirectories)
                         .Where(f => !f.EndsWith(".pc_orig", StringComparison.OrdinalIgnoreCase) &&
                                     !Path.GetFileName(f).StartsWith("._", StringComparison.Ordinal) &&
@@ -4313,6 +4479,7 @@ namespace SilksongMobileAPI
 
                     foreach (var dllPath in allDlls)
                     {
+                        // Skip bundled third-party dependencies, patchers, MonoDetour shims, and blocked Stitchwork/UI assemblies
                         string asmShortName = Path.GetFileNameWithoutExtension(dllPath);
                         if (string.Equals(asmShortName, "Newtonsoft.Json", StringComparison.OrdinalIgnoreCase) ||
                             string.Equals(asmShortName, "FastPreloaderUI", StringComparison.OrdinalIgnoreCase) ||
@@ -4351,6 +4518,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Known incompatible Architect-dependent mods, porting packs, skin mods, and SSMP multiplayer addons excluded from PC mod loading.</summary>
         private static readonly HashSet<string> _excludedArchitectOrPortingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "Architect",
@@ -4441,6 +4609,7 @@ namespace SilksongMobileAPI
             "Riggola-BasicEnemySyncCocoonsReviveFix"
         };
 
+        /// <summary>Returns true if <paramref name="id"/> identifies HkCore, HkBossLoader, or SsBossLoader (explicitly exempt from exclusion).</summary>
         public static bool IsHkCoreOrBossLoaderIdentifier(string id)
         {
             if (string.IsNullOrEmpty(id)) return false;
@@ -4449,6 +4618,7 @@ namespace SilksongMobileAPI
                    id.IndexOf("SsBossLoader", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>Returns true if <paramref name="id"/> matches a Stitchwork, Patchwork, Customizer, or skin/recolor asset pack naming pattern.</summary>
         public static bool IsStitchworkSkinOrAssetPackName(string id)
         {
             if (string.IsNullOrEmpty(id)) return false;
@@ -4470,6 +4640,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Returns true if <paramref name="id"/> corresponds to SSMP multiplayer or its sync/prop-hunt addons.</summary>
         public static bool IsSsmpOrAddonIdentifier(string id)
         {
             if (string.IsNullOrEmpty(id)) return false;
@@ -4482,12 +4653,14 @@ namespace SilksongMobileAPI
                    id.IndexOf("PropHunt", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>Checks whether a mod name/GUID/folder is blocked from loading, after honoring HkCore/BossLoader exemptions and stripping version suffixes.</summary>
         public static bool IsExcludedModIdentifier(string id)
         {
             if (string.IsNullOrEmpty(id)) return false;
             // HkCore & HkBossLoader MUST keep working at runtime if present in BepInEx/plugins/
             if (IsHkCoreOrBossLoaderIdentifier(id)) return false;
             if (IsStitchworkSkinOrAssetPackName(id) || IsSsmpOrAddonIdentifier(id)) return true;
+            // Strip trailing Thunderstore-style "-<version>" suffix before comparing against the blocklist
             string clean = System.Text.RegularExpressions.Regex.Replace(id.Trim(), @"-\d+\.\d+.*$", "");
             if (_excludedArchitectOrPortingNames.Contains(id) || _excludedArchitectOrPortingNames.Contains(clean))
                 return true;
@@ -4500,6 +4673,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Inspects folder name, Thunderstore <c>manifest.json</c> dependencies, and nested DLL names to identify blocked Architect/Stitchwork/SSMP directories.</summary>
         public static bool IsArchitectDependentModDir(string modDir)
         {
             if (string.IsNullOrEmpty(modDir) || !Directory.Exists(modDir)) return false;
@@ -4523,6 +4697,7 @@ namespace SilksongMobileAPI
                     return true;
                 }
 
+                // Check manifest.json for blocked author-package tokens or dependency array references
                 string manifestPath = Path.Combine(modDir, "manifest.json");
                 if (File.Exists(manifestPath))
                 {
@@ -4551,6 +4726,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Finally inspect nested DLL filenames in case the mod folder was renamed
                 foreach (var dllPath in Directory.GetFiles(modDir, "*.dll", SearchOption.AllDirectories))
                 {
                     string fn = Path.GetFileNameWithoutExtension(dllPath) ?? "";
@@ -4568,13 +4744,16 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Computes a deterministic load-order priority so core libraries load before dependent gameplay mods and late-binding mods load last.</summary>
         private static int GetModDependencyPriority(string asmShortName, string dirName)
         {
             string combined = $"{asmShortName} {dirName}";
+            // AeternalEverwatcher depends on other boss/library mods being loaded first
             if (combined.IndexOf("AeternalEverwatcher", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Aeternal_Everwatcher", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("Aeternal Everwatcher", StringComparison.OrdinalIgnoreCase) >= 0)
                 return 1000;
+            // Lowest-level audio/FSM/i18n/crypto utilities load first
             if (combined.IndexOf("WavLib", StringComparison.OrdinalIgnoreCase) >= 0)
                 return -2;
             if (combined.IndexOf("FsmUtil", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -4586,9 +4765,11 @@ namespace SilksongMobileAPI
             if (asmShortName.IndexOf("BouncyCastle", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 asmShortName.IndexOf("MonoMod", StringComparison.OrdinalIgnoreCase) >= 0)
                 return 1;
+            // Core framework dependencies
             if (string.Equals(asmShortName, "SSMP", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(asmShortName, "HkCore", StringComparison.OrdinalIgnoreCase))
                 return 5;
+            // Mid-tier helper libraries, UI utils, and API mods
             if (combined.IndexOf("Needleforge", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("BepInExUtils", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("BepInExUtilities", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -4616,14 +4797,17 @@ namespace SilksongMobileAPI
             if (combined.IndexOf("SSMP", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 combined.IndexOf("EnemySync", StringComparison.OrdinalIgnoreCase) >= 0)
                 return 25;
+            // Default priority for standard standalone gameplay/content mods
             return 50;
         }
 
+        /// <summary>Discovers concrete <see cref="BaseUnityPlugin"/> subclasses in a loaded PC mod assembly and instantiates them on persistent GameObjects.</summary>
         private static void InstantiatePluginsFromAssembly(Assembly asm, string dllPath, string modDir)
         {
             if (asm == null) return;
             string modName = Path.GetFileNameWithoutExtension(dllPath);
 
+            // Enumerate types safely, salvaging partial results if some optional references fail to resolve
             Type[] types;
             try
             {
@@ -4655,6 +4839,7 @@ namespace SilksongMobileAPI
                 {
                     var pluginAttr = HarmonyBridge.GetCustomAttributeSafe<BepInPlugin>(type, true);
                     string pluginTitle = pluginAttr?.Name ?? type.Name;
+                    // Map the mod folder to its plugin GUID and scan folder-local translation files
                     if (pluginAttr != null && !string.IsNullOrEmpty(pluginAttr.GUID) && !string.IsNullOrEmpty(modDir))
                     {
                         lock (_modGuidByFolder)
@@ -4669,6 +4854,7 @@ namespace SilksongMobileAPI
                     var go = new GameObject($"PCMod_{pluginTitle}");
                     DontDestroyOnLoad(go);
 
+                    // Intercept Unity exceptions thrown inside Awake() so they are surfaced directly in ModLog.log
                     string awakeUnityException = null;
                     Application.LogCallback logHandler = (condition, stackTrace, logType) =>
                     {
@@ -4695,11 +4881,13 @@ namespace SilksongMobileAPI
                         if (CheatManager.Invincibility == (CheatManager.InvincibilityStates)3)
                             CheatManager.Invincibility = CheatManager.InvincibilityStates.Off;
                     }
+            // Best-effort flush; swallow disk I/O exceptions
                     catch { }
 
                     if (comp != null)
                     {
                         HarmonyBridge.RegisterPluginInfo(comp, pluginAttr, dllPath);
+                // Locate instantiated plugin components matching the target directory path, assembly name, or display title
                         lock (_instantiatedPcPlugins)
                         {
                             _instantiatedPcPlugins.Add(comp);
@@ -4714,6 +4902,7 @@ namespace SilksongMobileAPI
                     {
                         LogDiagnosticInfo($"[PCMod:{modName}] Successfully initialized plugin '{pluginTitle}'.");
                     }
+                    // PharloomsGlory requires post-Awake scene/asset helper bootstrapping
                     if (string.Equals(modName, "PharloomsGlory", StringComparison.OrdinalIgnoreCase))
                     {
                         AssetHelperBridge.TryBootstrapPharloomsGloryAfterAwake(asm);
@@ -4728,6 +4917,7 @@ namespace SilksongMobileAPI
             // SSMP addon auto-registration disabled in IRIS v2.9.8.23
         }
 
+        /// <summary>Live-disables a PC mod by detaching all Harmony/MonoDetour hooks and destroying its plugin and MonoBehaviour components.</summary>
         public static void DeactivateLoadedModRuntime(string modName, string modDirectoryPath)
         {
             try
@@ -4775,12 +4965,14 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Detach Harmony/MonoDetour runtime adapters owned by the mod name or any matched assembly
                 int totalHooksRemoved = RuntimeHybridCLRAdapterBuilder.UnregisterAllHooksForMod(modName, null);
                 foreach (var asm in targetAssemblies)
                 {
                     totalHooksRemoved += RuntimeHybridCLRAdapterBuilder.UnregisterAllHooksForMod(asm.GetName().Name, asm);
                 }
 
+                // Stop coroutines and destroy matched plugin GameObjects/components
                 foreach (var p in toRemovePlugins)
                 {
                     try
@@ -4792,9 +4984,11 @@ namespace SilksongMobileAPI
                         else
                             Destroy(p);
                     }
+            // Never allow logging infrastructure failures to propagate to callers
                     catch { }
                 }
 
+                // Sweep the scene for auxiliary MonoBehaviours spawned by the deactivated mod's assemblies
                 if (targetAssemblies.Count > 0)
                 {
                     try
@@ -4814,6 +5008,7 @@ namespace SilksongMobileAPI
                                         mb.enabled = false;
                                         Destroy(mb);
                                     }
+            // Ignore platforms/runtimes where forced GC throws
                                     catch { }
                                 }
                             }
@@ -4837,6 +5032,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Persists a toggled config entry to disk and immediately runs two-way Pale Automaton parry-freeze synchronization when applicable.</summary>
         private static void NotifyConfigEntryToggled(LoadedModConfigEntryInfo item)
         {
             if (item == null || item.Entry == null) return;
@@ -4855,6 +5051,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Scans all instantiated PC mod plugins for BepInEx <see cref="ConfigEntryBase"/> settings and refreshes the sorted console list.</summary>
         public static void RefreshDiscoveredModConfigs()
         {
             lock (_discoveredConfigs)
@@ -4888,6 +5085,7 @@ namespace SilksongMobileAPI
                         var info = HarmonyBridge.GetPluginInfo(plugin);
                         string modTitle = info?.Metadata?.Name ?? plugin.GetType().Name;
                         string asmShort = plugin.GetType().Assembly.GetName().Name ?? "";
+                        // Skip excluded/Stitchwork/Patchwork plugins from the config UI
                         if (IsExcludedModIdentifier(modTitle) || IsExcludedModIdentifier(asmShort) ||
                             modTitle.IndexOf("Stitchwork", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             modTitle.IndexOf("Patchwork", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -4895,6 +5093,7 @@ namespace SilksongMobileAPI
                             asmShort.IndexOf("PatchWork", StringComparison.OrdinalIgnoreCase) >= 0)
                             continue;
 
+                        // Reflect ConfigFile.Entries (or backing IDictionary field across BepInEx versions)
                         var entriesField = typeof(ConfigFile).GetProperty("Entries", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                         IDictionary dict = entriesField?.GetValue(cfg, null) as IDictionary;
                         if (dict == null)
@@ -4926,8 +5125,10 @@ namespace SilksongMobileAPI
                             }
                         }
                     }
+                    // Isolate config-reflection failures per plugin
                     catch (System.Exception __apiEx_45) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L2431", __apiEx_45); }
                 }
+                // Sort deterministically by ModName -> Section -> Key for stable UI rendering
                 _discoveredConfigs.Sort((a, b) =>
                 {
                     int cmp = string.Compare(a.ModName, b.ModName, StringComparison.OrdinalIgnoreCase);
@@ -4965,6 +5166,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Opens the Mod Console on the specified tab and refreshes installed-mod and config inventories.</summary>
         public void OpenModPanel(string tab = "Installed")
         {
             _selectedModTab = tab;
@@ -4973,6 +5175,7 @@ namespace SilksongMobileAPI
             RefreshDiscoveredModConfigs();
         }
 
+        /// <summary>Draws the IMGUI Installed Mods tab with enable/disable toggles and two-tap uninstall confirmation.</summary>
         private void DrawInstalledModsTab()
         {
             var mgr = InGameModManager.Instance;
@@ -4992,13 +5195,16 @@ namespace SilksongMobileAPI
 
             if (!string.IsNullOrEmpty(mgr.GlobalStatusMessage))
             {
+                // 5-column digit pad (0-9)
                 GUILayout.Space(4f);
                 GUI.color = Color.yellow;
                 GUILayout.Label(mgr.GlobalStatusMessage);
                 GUI.color = Color.white;
+                // 6-column A-Z keyboard grid supporting tap or hold states
                 GUILayout.Space(4f);
             }
 
+                // Sticky modifier toggles (Ctrl/Shift/Alt) and directional navigation keys
             GUILayout.Space(6f);
             foreach (var mod in mgr.InstalledMods)
             {
@@ -5054,6 +5260,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Draws the IMGUI Online Mod Store tab displaying compatible Thunderstore packages and install progress.</summary>
         private void DrawOnlineStoreTab()
         {
             var mgr = InGameModManager.Instance;
@@ -5086,6 +5293,7 @@ namespace SilksongMobileAPI
                 GUILayout.Space(4f);
             }
 
+                // Toggle between 1-frame tap pulse and persistent key-hold mode, plus panic release for all held keys
             GUILayout.Space(6f);
             var visibleMods = mgr.OnlineCatalog.Where(m => m.IsCompatible).ToList();
             foreach (var item in visibleMods)
@@ -5136,6 +5344,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Draws the full IMGUI Mod Console window containing the left tab sidebar and scrollable right content pane.</summary>
         private void DrawModControlWindow(int windowId)
         {
             GUILayout.BeginHorizontal();
@@ -5166,6 +5375,7 @@ namespace SilksongMobileAPI
             }
             GUILayout.Space(6f);
 
+            // Pulse the Profile tab in amber/gold whenever a remote IRIS update is pending
             Color _prevProfGuiCol = GUI.color;
             bool _blinkProfImGui = IrisRemoteUpdater.IsUpdateAvailable && !IrisRemoteUpdater.UpdateAppliedPendingRestart;
             if (_blinkProfImGui)
@@ -5212,6 +5422,7 @@ namespace SilksongMobileAPI
             {
                 DrawInstalledModsTab();
             }
+            // Profile & Online tabs render via IMGUI profile/store helpers
             else if (_selectedModTab == "Profile")
             {
                 IrisProfileManager.DrawIMGUIProfileTab();
@@ -5220,6 +5431,7 @@ namespace SilksongMobileAPI
             {
                 DrawOnlineStoreTab();
             }
+            // Hotkeys tab: save-helper buttons, Weaver/combat-log toggles, Godhome quick actions, and virtual key pads
             else if (_selectedModTab == "Hotkeys")
             {
                 GUILayout.Label($"Loaded PC Mods ({_loadedModNames.Count}): [{string.Join(", ", _loadedModNames)}]");
@@ -5255,6 +5467,7 @@ namespace SilksongMobileAPI
                         ? "Combat log suppression ON (prevents disk I/O stutters during combat)."
                         : "Combat log suppression OFF (verbose mod combat logs enabled).";
                 }
+                // Surface Godhome scene teleports, statue/door unlocker, and Pantheon skip only when Godhome mods are loaded
                 if (_loadedModNames.Any(n => n.IndexOf("HkCore", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                              n.IndexOf("HkBossLoader", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                              n.IndexOf("SsBossLoader", StringComparison.OrdinalIgnoreCase) >= 0))
@@ -5324,6 +5537,7 @@ namespace SilksongMobileAPI
                                     if (_autoCloseMenuOnKeyTap) SetShowModPanel(false);
                                 }
                             }
+                            // Fallback for KeyCode-typed config entries that are bound to a non-None key
                             else if (ke.Entry.BoxedValue is KeyCode kc && kc != KeyCode.None)
                             {
                                 if (GUILayout.Button($"[{ke.ModName}] {ke.Key} ({kc})", GUILayout.Height(40f)))
@@ -5336,6 +5550,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // 4-column grid of function and common utility keys (F1-F12, Esc, Tab, Enter, Space, BackQuote)
                 GUILayout.Label("<b>=== Function & Utility Keys (F1 - F12, Esc, Tab, Enter, Space, BackQuote) ===</b>");
                 int cols = 4;
                 for (int i = 0; i < _quickFunctionKeys.Length; i += cols)
@@ -5429,6 +5644,7 @@ namespace SilksongMobileAPI
                     GUILayout.EndHorizontal();
                 }
             }
+            // Configs tab: per-mod collapsible accordions editing bool, enum, int, and read-only BepInEx entries
             else if (_selectedModTab == "Configs")
             {
                 lock (_discoveredConfigs)
@@ -5455,6 +5671,7 @@ namespace SilksongMobileAPI
                                 GUILayout.BeginHorizontal("box");
                                 GUILayout.Label($"{item.Section}: {item.Key}", GUILayout.Width(360f));
 
+                                // Dispatch editor widget based on the underlying ConfigEntry setting type
                                 var val = item.Entry.BoxedValue;
                                 if (item.SettingType == typeof(bool) && val is bool bVal)
                                 {
@@ -5504,6 +5721,7 @@ namespace SilksongMobileAPI
                 {
                     RuntimeHybridCLRAdapterBuilder.ResetHookProfiler();
                 }
+                // Diagnostic dump inspecting InventoryPaneList, NestedFadeGroup alpha, ScreenPlane renderer, and HUD camera culling mask
                 if (GUILayout.Button("Dump Inv State", GUILayout.Width(135f), GUILayout.Height(36f)))
                 {
                     try
@@ -5547,6 +5765,7 @@ namespace SilksongMobileAPI
                     }
                     catch (Exception ex) { _copyStatusMessage = "InvDiag error: " + ex.Message; }
                 }
+                // Cycle max mod texture dimension cap (2048 -> 4096 -> uncapped) to manage mobile VRAM usage
                 string vramLabel = AssetHelperBridge.MaxModTextureDimension <= 0 ? "VRAM Cap: OFF" : $"VRAM Cap: {AssetHelperBridge.MaxModTextureDimension}px";
                 if (GUILayout.Button(vramLabel, GUILayout.Width(150f), GUILayout.Height(36f)))
                 {
@@ -5576,6 +5795,7 @@ namespace SilksongMobileAPI
                 GUILayout.EndHorizontal();
 
                 GUILayout.Label($"<color=#88ddff>[Mobile Bridges] Shaders Auto-Repaired: {AssetHelperBridge.RepairedShaderCount} | Oversized Textures Downscaled: {AssetHelperBridge.DownscaledTextureCount} | Save Slot Dir: slot_{HarmonyBridge.CurrentSaveSlotIndex}</color>");
+                // Render per-mod hook CPU timings and allow isolating/pausing the slowest mod owner on demand
                 if (RuntimeHybridCLRAdapterBuilder.EnableHookProfiler)
                 {
                     GUILayout.Space(4f);
@@ -5618,6 +5838,7 @@ namespace SilksongMobileAPI
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
             GUILayout.EndHorizontal();
+            // Allow dragging the IMGUI console window by its top 28px title bar
             GUI.DragWindow(new Rect(0f, 0f, 10000f, 28f));
         }
 
@@ -5636,6 +5857,7 @@ namespace SilksongMobileAPI
         private static bool _asyncLogWorkerStarted;
         private static readonly System.Threading.AutoResetEvent _asyncLogWake = new System.Threading.AutoResetEvent(false);
 
+        /// <summary>Purges obsolete diagnostic log files from BepInEx root, clears in-memory buckets, and writes the initial ModLog.log header.</summary>
         private static void InitDiagnosticLog()
         {
             _mogLogStartTime = DateTime.Now;
@@ -5678,6 +5900,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Starts the background ModLog.log writer thread once and registers a shutdown flush callback.</summary>
         private static void EnsureAsyncLogWorkerStarted()
         {
             if (_asyncLogWorkerStarted) return;
@@ -5695,16 +5918,19 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Flushes pending diagnostic log sections synchronously when the application exits.</summary>
         private void OnApplicationQuit()
         {
             FlushAsyncDiagnosticLogs();
         }
 
+        /// <summary>Flushes buffered diagnostic logs when Android backgrounds or pauses the app.</summary>
         private void OnApplicationPause(bool pauseStatus)
         {
             if (pauseStatus) FlushAsyncDiagnosticLogs();
         }
 
+        /// <summary>Background thread loop waking every 350ms (or immediately on signal) to flush dirty diagnostic logs.</summary>
         private static void AsyncLogWriterLoop()
         {
             var sb = new System.Text.StringBuilder(16384);
@@ -5718,6 +5944,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Immediately writes the structured multi-section ModLog.log report to disk.</summary>
         public static void FlushAsyncDiagnosticLogs()
         {
             try
@@ -5727,6 +5954,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Appends a titled section block (or fallback message if empty) to the ModLog StringBuilder.</summary>
         private static void WriteSectionBlock(System.Text.StringBuilder sb, string title, List<string> items, string emptyText)
         {
             sb.AppendLine("==============================================================================");
@@ -5746,6 +5974,7 @@ namespace SilksongMobileAPI
             sb.AppendLine();
         }
 
+        /// <summary>Serializes all 8 diagnostic sections under lock and writes the combined report to <see cref="DiagnosticLogPath"/>.</summary>
         private static void WriteStructuredModLogToDisk(System.Text.StringBuilder sb)
         {
             if (string.IsNullOrEmpty(DiagnosticLogPath)) return;
@@ -5786,6 +6015,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Records an unhandled crash or background-thread exception directly into Section 7, Timeline, and UI buffer, waking the writer.</summary>
         public static void RecordCrashOrThreadedError(string category, string message, string stackTrace)
         {
             string entry = string.IsNullOrEmpty(stackTrace)
@@ -5797,6 +6027,7 @@ namespace SilksongMobileAPI
                     _secUnityAndCrashes.Add(entry);
                 if (_secTimeline.Count < 800)
                     _secTimeline.Add(entry);
+                    // Cap in-memory UI and chronological timeline buffers to prevent unbounded memory growth
                 if (_inMemoryLogLines.Count < 400)
                     _inMemoryLogLines.Add(entry);
                 _mogLogDirty = true;
@@ -5804,6 +6035,7 @@ namespace SilksongMobileAPI
             _asyncLogWake.Set();
         }
 
+        /// <summary>Formats a timestamped log line, routes it into the matching ModLog.log section bucket (with caps), and marks logs dirty.</summary>
         private static void AppendToDiagnosticFile(string level, string msg)
         {
             try
@@ -5817,6 +6049,7 @@ namespace SilksongMobileAPI
                     if (_secTimeline.Count < 800)
                         _secTimeline.Add(line);
 
+                    // Route into structured report sections based on severity level and module tags
                     if (level == "UNITY_EX" || level == "UNITY_ERR")
                     {
                         if (_secUnityAndCrashes.Count < 250) _secUnityAndCrashes.Add(line);
@@ -5873,12 +6106,14 @@ namespace SilksongMobileAPI
 
                     _mogLogDirty = true;
                 }
+                // Wake background disk writer immediately on high-severity events
                 if (level == "ERROR" || level == "WARN" || level == "UNITY_EX" || level == "API_WARN")
                     _asyncLogWake.Set();
             }
             catch { }
         }
 
+        /// <summary>Logs an informational message to BepInEx and ModLog.log when verbose API logging is enabled.</summary>
         public static void LogDiagnosticInfo(string msg)
         {
             if (CfgEnableVerboseApiLogging != null && !CfgEnableVerboseApiLogging.Value) return;
@@ -5886,21 +6121,25 @@ namespace SilksongMobileAPI
             AppendToDiagnosticFile("INFO", msg);
         }
 
+        /// <summary>Logs a warning message unconditionally to BepInEx and ModLog.log.</summary>
         public static void LogDiagnosticWarn(string msg)
         {
             StaticLogger?.LogWarning(msg);
             AppendToDiagnosticFile("WARN", msg);
         }
 
+        /// <summary>Logs an error message unconditionally to BepInEx and ModLog.log.</summary>
         public static void LogDiagnosticError(string msg)
         {
             StaticLogger?.LogError(msg);
             AppendToDiagnosticFile("ERROR", msg);
         }
 
+        // Guard flag and entry counter for Unity Application.logMessageReceived capture
         private static bool _crashHooksInstalled;
         private static int _unityErrorLogCount;
 
+        /// <summary>Subscribes once to Unity's <see cref="Application.logMessageReceived"/> callback to capture engine errors and exceptions.</summary>
         public static void InstallCrashAndLogcatCapture()
         {
             if (_crashHooksInstalled) return;
@@ -5913,12 +6152,14 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_49) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L3061", __apiEx_49); }
         }
 
+        /// <summary>Filters known benign Unity/game engine error noise and records up to 120 engine exceptions/errors to ModLog.log.</summary>
         private static void OnUnityLogMessageReceived(string condition, string stackTrace, LogType type)
         {
             if (type != LogType.Exception && type != LogType.Error && type != LogType.Assert)
                 return;
             if (string.IsNullOrEmpty(condition))
                 return;
+            // Suppress recursive API messages and known harmless Silksong/toolkit log spam
             if (condition.IndexOf("[SilksongMobileAPI]", StringComparison.Ordinal) >= 0 ||
                 condition.IndexOf("Silksong Mobile PC Mod Compatibility API", StringComparison.Ordinal) >= 0 ||
                 condition.IndexOf("Cannot set the parent of the GameObject", StringComparison.Ordinal) >= 0 ||
@@ -5928,6 +6169,7 @@ namespace SilksongMobileAPI
                 condition.IndexOf("MatchVisualsWithConfigs", StringComparison.Ordinal) >= 0 ||
                 condition.IndexOf("get_fsm: Fsm not initialized", StringComparison.Ordinal) >= 0)
                 return;
+            // Suppress transient NullReferenceExceptions raised during off-screen scene extraction/repacking
             if ((AssetHelperBridge.IsExtractingPharloomsGloryScene || AssetHelperBridge.IsAnyRepackerBusy()) &&
                 condition.IndexOf("NullReferenceException", StringComparison.Ordinal) >= 0)
                 return;
@@ -5941,15 +6183,18 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Per-thread reentrancy guard preventing recursive logging inside <see cref="LogApiCatch"/>.</summary>
         [ThreadStatic]
         private static bool _inLogApiCatch;
 
+        /// <summary>Records an internal API fallback catch with per-site throttling (12 verbose / 4 quiet) and full stack on first hit.</summary>
         public static void LogApiCatch(string module, string site, Exception ex)
         {
             if (ex == null || _inLogApiCatch) return;
             _inLogApiCatch = true;
             try
             {
+                // Unwrap reflection TargetInvocationException to expose the root exception
                 var actual = (ex is TargetInvocationException tie && tie.InnerException != null) ? tie.InnerException : ex;
                 string siteKey = $"API::{module}::{site}::{actual.GetType().Name}";
                 int count;
@@ -5978,6 +6223,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Emits a verbose-only trace message to BepInEx and the diagnostic timeline.</summary>
         public static void LogApiTrace(string module, string message)
         {
             if (CfgEnableVerboseApiLogging != null && !CfgEnableVerboseApiLogging.Value)
@@ -5987,6 +6233,7 @@ namespace SilksongMobileAPI
             AppendToDiagnosticFile("TRACE", formatted);
         }
 
+        /// <summary>Records an exception thrown by a loaded PC mod, throttled to 10 occurrences per mod/context/type signature.</summary>
         public static void LogModException(string modName, string context, Exception ex)
         {
             if (ex == null) return;
@@ -6007,8 +6254,10 @@ namespace SilksongMobileAPI
         }
     }
 
+    /// <summary>Lightweight MonoBehaviour host that delegates Unity <see cref="OnGUI"/> rendering to <see cref="SilksongMobileAPIPlugin"/>.</summary>
     public sealed class ModConsoleIMGUIRenderer : MonoBehaviour
     {
+        /// <summary>Forwards Unity IMGUI rendering passes to the active plugin instance.</summary>
         private void OnGUI()
         {
             SilksongMobileAPIPlugin.Instance?.RenderModConsoleIMGUI();
@@ -6021,12 +6270,18 @@ namespace SilksongMobileAPI
     /// </summary>
     public class ModPreloaderScreen : MonoBehaviour
     {
+        /// <summary>Active preloader screen singleton instance, or null when torn down.</summary>
         public static ModPreloaderScreen Instance { get; private set; }
+        /// <summary>Whether the preloader or operation overlay is currently active on screen.</summary>
         public static bool IsActive { get; private set; }
+        /// <summary>True when invoked via <see cref="ShowOperationOverlay"/> instead of the initial boot sequence.</summary>
         public static bool IsOperationMode { get; set; }
+        /// <summary>Normalized completion ratio in [0, 1] rendered on the ribbon progress track.</summary>
         public static float Progress { get; set; }
 
+        /// <summary>Backing store for the current status text shown on the bottom ribbon strip.</summary>
         private static string _statusText = "Initializing IRIS...";
+        /// <summary>Gets or sets the bottom status text, rotating the center flavor message whenever the text changes.</summary>
         public static string StatusText
         {
             get => _statusText;
@@ -6041,6 +6296,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Current normalized canvas fade alpha used during overlay fade-out transitions.</summary>
         public static float FadeAlpha { get; private set; } = 1f;
 
         // 40 Unique Loading Messages (10 User Messages + 30 Silksong/Gaming Messages — No Leading Numbers)
@@ -6091,10 +6347,14 @@ namespace SilksongMobileAPI
             "Delivering Mods To The Mask Maker"
         };
 
+        /// <summary>Index into <see cref="IrisLoadingMessages"/> for the currently displayed flavor line.</summary>
         private static int _currentMessageIndex = -1;
+        /// <summary>Monotonically incremented counter shown in the bottom step badge during boot.</summary>
         private static int _completedStepCounter = 0;
+        /// <summary>PRNG used to pick non-repeating flavor messages on each preloader step.</summary>
         private static readonly System.Random _msgRng = new System.Random();
 
+        /// <summary>Gets the active IRIS flavor message, selecting a random initial entry if unset.</summary>
         public static string CurrentIrisMessage
         {
             get
@@ -6107,6 +6367,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Advances to a new non-repeating flavor message, increments the step counter, and updates the live label.</summary>
         public static void AdvanceRandomIrisMessage()
         {
             int count = IrisLoadingMessages.Length;
@@ -6115,6 +6376,7 @@ namespace SilksongMobileAPI
                 _currentMessageIndex = 0;
                 return;
             }
+            // Pick from count - 1 indices and shift past _currentMessageIndex to guarantee no immediate repeat
             int next = _msgRng.Next(0, count - 1);
             if (next >= _currentMessageIndex) next++;
             _currentMessageIndex = next;
@@ -6125,6 +6387,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        // Stealth Cinema Ribbon UGUI references
         private CanvasGroup _canvasGroup;
         private RectTransform _fillBarRect;
         private UnityEngine.UI.Text _topVersionTextComp;
@@ -6134,21 +6397,25 @@ namespace SilksongMobileAPI
         private UnityEngine.UI.Text _bottomStatusTextComp;
         private UnityEngine.UI.Text _bottomStepBadgeTextComp;
 
+        // Boot disclaimer overlay UGUI references and state
         private GameObject _disclaimerRoot;
         private CanvasGroup _disclaimerGroup;
         private RectTransform _disclaimerFillBarRect;
         private UnityEngine.UI.Text _disclaimerCountdownText;
         private bool _showingDisclaimer;
 
+        // Progress bar layout width and dirty-check state to avoid redundant UI text rebuilds
         private float _barMaxWidth = 1920f;
         private int _lastDisplayedPct = -1;
         private string _lastStatusStr = "";
         private int _lastDisplayedMsgIdx = -1;
         private bool _fadingOut;
 
+        // Cached shared white sprite and font reused across all dynamically created UGUI widgets
         private static Sprite _whiteSprite;
         private static Font _cachedFont;
 
+        /// <summary>Lazily creates and caches a 2x2 solid white sprite for flat UGUI panels and progress bars.</summary>
         private static Sprite GetWhiteSprite()
         {
             if (_whiteSprite != null) return _whiteSprite;
@@ -6159,6 +6426,7 @@ namespace SilksongMobileAPI
             return _whiteSprite;
         }
 
+        /// <summary>Resolves and caches the fallback game UI font, falling back to built-in Arial.</summary>
         private static Font GetUiFont()
         {
             if (_cachedFont != null) return _cachedFont;
@@ -6166,6 +6434,7 @@ namespace SilksongMobileAPI
             return _cachedFont;
         }
 
+        /// <summary>Initializes singleton state, selects an initial flavor line, and constructs the UGUI hierarchy.</summary>
         private void Awake()
         {
             Instance = this;
@@ -6173,6 +6442,7 @@ namespace SilksongMobileAPI
             FadeAlpha = 1f;
             if (_currentMessageIndex < 0)
                 AdvanceRandomIrisMessage();
+            // Show the 7-second license/compatibility disclaimer only during initial boot, never in operation overlay mode
             if (!IsOperationMode)
             {
                 Progress = 0.05f;
@@ -6181,6 +6451,7 @@ namespace SilksongMobileAPI
             BuildCanvasHierarchy();
         }
 
+        /// <summary>Starts the full boot preloading coroutine when not launched as a transient operation overlay.</summary>
         private void Start()
         {
             if (!IsOperationMode)
@@ -6189,6 +6460,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Shows or reuses the preloader ribbon in operation-overlay mode for background tasks (excluding Patchwork).</summary>
         public static void ShowOperationOverlay(string title, string subtitle, string status, float progress = 0.08f)
         {
             try
@@ -6210,6 +6482,7 @@ namespace SilksongMobileAPI
                 else
                     AdvanceRandomIrisMessage();
 
+                // Create a persistent overlay host on demand, or reset an existing instance for reuse
                 if (Instance == null)
                 {
                     var go = new GameObject("IRIS_ModPreloader");
@@ -6230,9 +6503,11 @@ namespace SilksongMobileAPI
 
                 Instance.RefreshStealthRibbonTexts();
             }
+            // Log unexpected overlay creation/reset failures without disrupting gameplay
             catch (System.Exception __apiEx_50) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L3311", __apiEx_50); }
         }
 
+        /// <summary>Updates progress and status text on an active operation overlay (ignoring Patchwork-labeled updates).</summary>
         public static void UpdateOperationOverlay(string status, float progress)
         {
             try
@@ -6248,6 +6523,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_51) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L3327", __apiEx_51); }
         }
 
+        /// <summary>Marks the operation overlay complete (100%) and starts a short hold-and-fade-out coroutine.</summary>
         public static void FinishOperationOverlay(string finalStatus, float holdSeconds = 0.35f)
         {
             try
@@ -6267,9 +6543,11 @@ namespace SilksongMobileAPI
                     IsOperationMode = false;
                 }
             }
+            // Fallback logging if overlay cleanup fails on scene teardown
             catch (System.Exception __apiEx_52) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L3350", __apiEx_52); }
         }
 
+        /// <summary>Holds the finished operation overlay briefly, fades its CanvasGroup alpha to zero, and destroys the host.</summary>
         private IEnumerator CoFadeOutOperationOverlay(float holdSeconds)
         {
             _fadingOut = false;
@@ -6368,6 +6646,7 @@ namespace SilksongMobileAPI
             }
             var centerCardRt = centerCardImg.rectTransform;
 
+            // 3. Center Cinema Space — "IRIS / <Random Message>"
             _centerBrandTextComp = CreateLabel(
                 centerCardRt,
                 "CenterIrisBrand",
@@ -6437,6 +6716,7 @@ namespace SilksongMobileAPI
             RefreshStealthRibbonTexts();
         }
 
+        /// <summary>Builds the boot disclaimer card explaining on-device IL rewriting, permissions, and credits.txt generation.</summary>
         private void BuildDisclaimerOverlay(RectTransform rootRect)
         {
             Color colBackdrop = SilksongMobileAPIPlugin.PondUiTheme.Paper;
@@ -6547,9 +6827,11 @@ namespace SilksongMobileAPI
             _showingDisclaimer = true;
         }
 
+        /// <summary>Pushes current progress, percentage, flavor message, status string, and step badge text to UGUI elements.</summary>
         private void RefreshStealthRibbonTexts()
         {
             float clampedProg = Mathf.Clamp01(Progress);
+            // Only re-write UGUI Text strings when percentage, status reference, or flavor message index actually changed
             int pct = Mathf.RoundToInt(clampedProg * 100f);
             if (_fillBarRect != null)
                 _fillBarRect.sizeDelta = new Vector2(_barMaxWidth * clampedProg, 5f);
@@ -6563,6 +6845,7 @@ namespace SilksongMobileAPI
                 _bottomStepBadgeTextComp.text = pct >= 100 ? "READY" : ("STEP " + Math.Max(1, _completedStepCounter).ToString());
         }
 
+        /// <summary>Creates a flat, non-raycast-blocking UGUI Image panel parented under <paramref name="parent"/>.</summary>
         private static UnityEngine.UI.Image CreatePanel(Transform parent, string name, Vector2 anchoredPos, Vector2 size, Color color)
         {
             var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image));
@@ -6577,6 +6860,7 @@ namespace SilksongMobileAPI
             return img;
         }
 
+        /// <summary>Creates a non-raycast-blocking UGUI Text label using the cached fallback UI font.</summary>
         private static UnityEngine.UI.Text CreateLabel(Transform parent, string name, Vector2 anchoredPos, Vector2 size, string text, int fontSize, FontStyle style, Color color, TextAnchor align = TextAnchor.MiddleCenter)
         {
             var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Text));
@@ -6597,15 +6881,19 @@ namespace SilksongMobileAPI
             return txt;
         }
 
+        /// <summary>Unscaled seconds elapsed since disclaimer ended; drives the 60-second safety watchdog.</summary>
         private float _watchdogElapsed;
+        /// <summary>True while batch asset/scene extraction coroutines are running so watchdog pauses at 25s.</summary>
         private bool _isActivelyPreloading;
 
         private void Update()
         {
             if (!IsActive && !_fadingOut) return;
 
+            // Watchdog pauses while the initial 7-second disclaimer screen is counting down
             if (_showingDisclaimer) return;
             _watchdogElapsed += Mathf.Min(Time.unscaledDeltaTime, 0.25f);
+            // Hold watchdog at 25s while asset extractors or repackers are actively working, and surface per-scene progress
             if (_isActivelyPreloading || AssetHelperBridge.IsExtractingPharloomsGloryScene || AssetHelperBridge.IsAnyRepackerBusy())
             {
                 if (_watchdogElapsed > 25f) _watchdogElapsed = 25f;
@@ -6618,9 +6906,11 @@ namespace SilksongMobileAPI
                 int doneSc = Mathf.Clamp(AssetHelperBridge.PharloomsGloryScenesDone, 0, totalSc);
                 Progress = Mathf.Max(Progress, Mathf.Lerp(0.70f, 0.96f, doneSc / (float)totalSc));
             }
+            // Force ready state at 58s and hard-teardown at 60s so a stalled mod cannot trap the user on the preloader
             if (_watchdogElapsed > 58.0f && !_fadingOut)
             {
                 Progress = 1.0f;
+            // Phase 7: Mark ready, fade out the canvas, restore thread priority, flush logs, and destroy self
                 StatusText = "IRIS Ready!";
                 _fadingOut = true;
             }
@@ -6648,6 +6938,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Reflects on Application.backgroundLoadingPriority to boost or restore async resource loading thread priority.</summary>
         private static void TrySetBackgroundLoadingPriority(ThreadPriority prio)
         {
             try
@@ -6655,9 +6946,11 @@ namespace SilksongMobileAPI
                 var prop = typeof(Application).GetProperty("backgroundLoadingPriority", BindingFlags.Static | BindingFlags.Public);
                 prop?.GetSetMethod()?.Invoke(null, new object[] { prio });
             }
+            // Non-fatal if stripped in a given IL2CPP build
             catch (System.Exception __apiEx_53) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L3583", __apiEx_53); }
         }
 
+        /// <summary>Steps an inner preloader coroutine under exception guards (capped at 240 yields) so individual asset warmups cannot abort boot.</summary>
         private static IEnumerator SafeRunSubCoroutine(string stepName, Func<IEnumerator> factory)
         {
             IEnumerator inner = null;
@@ -6685,8 +6978,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Executes the multi-phase boot sequence: disclaimer, bridge/localization sync, title-scene wait, asset extraction, and fade-out.</summary>
         private IEnumerator RunPreloader()
         {
+            // Phase 1: Show the 7-second disclaimer overlay and fade it out cleanly before starting asset warmup
             if (_disclaimerRoot != null && _disclaimerGroup != null)
             {
                 _showingDisclaimer = true;
@@ -6726,16 +7021,19 @@ namespace SilksongMobileAPI
             TrySetBackgroundLoadingPriority(ThreadPriority.High);
             yield return null;
 
+            // Phase 2: Enable Bonemaster boss-availability bridge and advance progress visually across frames
             StatusText = "Configuring Pharloom Boss & Arena Bridges...";
             for (int i = 0; i < 6; i++)
             {
                 Progress = Mathf.Lerp(0.08f, 0.32f, (i + 1) / 6f);
                 yield return null;
             }
+            // Swallow errors if Bonemaster assembly/bridge is not active
             try { AssetHelperBridge.EnsureBonemasterAlwaysHisEnabled(); } catch { }
             AdvanceRandomIrisMessage();
             yield return null;
 
+            // Phase 3: Advance through mod hook and asset bridge readiness window
             StatusText = "Preparing Mod Hooks & Asset Bridges...";
             for (int i = 0; i < 6; i++)
             {
@@ -6743,7 +7041,9 @@ namespace SilksongMobileAPI
                 yield return null;
             }
 
+            // Phase 4: Push mod-registered localization strings into the game's localization tables
             StatusText = "Synchronizing AssetHelper & Localization Tables...";
+            // Best-effort sync; localization bridge failure shouldn't block boot
             try { HarmonyBridge.SyncModLocalizationIntoGame(); } catch { }
             AdvanceRandomIrisMessage();
             for (int i = 0; i < 6; i++)
@@ -6752,6 +7052,7 @@ namespace SilksongMobileAPI
                 yield return null;
             }
 
+            // Phase 5: Wait up to 1200 frames for Menu_Title (or an active gameplay session) before batch scene extraction
             StatusText = "Awaiting Title Scene for Batch Asset Extraction...";
             int waitMenu = 0;
             while (waitMenu++ < 1200)
@@ -6769,10 +7070,12 @@ namespace SilksongMobileAPI
             }
             AdvanceRandomIrisMessage();
 
+            // Phase 6: Muted batch extraction and shelf/template pre-caching for boss and ability mods
             _isActivelyPreloading = true;
             StatusText = "Pre-caching Boss & Arena Scene Templates...";
             Progress = 0.72f;
             bool prevAudioPause = AudioListener.pause;
+            // Mute audio during silent additive scene preloading so boss SFX do not bleed onto the title screen
             try { AudioListener.pause = true; } catch { }
             yield return StartCoroutine(AssetHelperBridge.RunPreloaderPharloomsGloryBatchExtract());
             AdvanceRandomIrisMessage();
@@ -6786,6 +7089,7 @@ namespace SilksongMobileAPI
             Progress = 0.90f;
             yield return SafeRunSubCoroutine("CoWarmupWeaverCrestAbilities", AssetHelperBridge.CoWarmupWeaverCrestAbilities);
             AdvanceRandomIrisMessage();
+            // Restore prior AudioListener pause state
             try { AudioListener.pause = prevAudioPause; } catch { }
             _isActivelyPreloading = false;
 
@@ -6809,6 +7113,7 @@ namespace SilksongMobileAPI
             Destroy(gameObject);
         }
 
+        /// <summary>Triggers a non-blocking max-generation garbage collection pass when explicitly invoked.</summary>
         private static void TryForcePreloaderGarbageCollection()
         {
             try
@@ -6818,6 +7123,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Clears global preloader active flags and singleton reference upon destruction.</summary>
         private void OnDestroy()
         {
             IsActive = false;
@@ -6826,9 +7132,11 @@ namespace SilksongMobileAPI
         }
     }
 
+    /// <summary>Harmony patch redirecting the game's built-in Mods menu button to IRIS's native mod list screen.</summary>
     [HarmonyPatch(typeof(UIManager), "UIGoToModListMenu")]
     public static class UIManagerModListHook
     {
+        /// <summary>Opens IRIS's installed-mods screen and skips the original menu transition.</summary>
         public static bool Prefix()
         {
             NativeModMenu.OpenInstalledModsScreen();

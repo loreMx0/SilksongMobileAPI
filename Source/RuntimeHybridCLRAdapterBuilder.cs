@@ -1,3 +1,12 @@
+// ============================================================================
+// RuntimeHybridCLRAdapterBuilder.cs
+// Core AOT-safe Harmony and MonoMod detour chain runtime for SilksongMobileAPI
+// on Android ARM64 Unity IL2CPP + HybridCLR.
+// Maintains per-method hook chains, resolves Harmony parameter bindings and
+// fast-path closed delegates, wraps coroutine postfixes safely, filters hooks
+// incompatible with ARM64 struct ABIs or mobile perf, and dispatches native
+// (PrecompiledHookPool / CecilRuntimeRewriter) and bridged managed hooks.
+// ============================================================================
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -7,6 +16,10 @@ using UnityEngine;
 
 namespace SilksongMobileAPI
 {
+    /// <summary>
+    /// Compiled metadata for a single Harmony prefix, postfix, or finalizer registered on a <see cref="MethodHookChain"/>,
+    /// including parameter bindings, mod-specific fast-path flags, closed delegate invokers, and reusable argument buffers.
+    /// </summary>
     public sealed class PatchMethodMetadata
     {
         public string ModName;
@@ -17,6 +30,7 @@ namespace SilksongMobileAPI
         public PatchParamBinding[] Bindings;
         public bool ReturnsBool;
         public bool ReturnsException;
+        // Mod-specific guard and lifecycle fast-path flags resolved at registration time.
         public bool IsWeaverCostPatch;
         public bool IsWeaverPerFrameCrestPatch;
         public bool IsWeaverPerFrameThreadNeedlePatch;
@@ -26,6 +40,7 @@ namespace SilksongMobileAPI
         public bool HasAnyByRefBinding;
         public bool CanUseSingleInstanceFastPath;
         public bool IsSceneExtractionLifecycleGuard;
+        // Closed delegate fast-path invokers and zero-GC reusable argument arrays for non-reentrant calls.
         public Func<object> FastZeroArgInvoker;
         public Func<object, object> FastSingleInstanceInvoker;
         public Func<object, object, object> FastTwoArgInstArg0Invoker;
@@ -34,6 +49,9 @@ namespace SilksongMobileAPI
         public int InUseDepth;
     }
 
+    /// <summary>
+    /// Classifies how a parameter on a Harmony patch method maps to runtime call context or target arguments.
+    /// </summary>
     public enum PatchParamKind
     {
         DefaultNull = 0,
@@ -48,6 +66,9 @@ namespace SilksongMobileAPI
         FieldAccess = 9
     }
 
+    /// <summary>
+    /// Resolved binding descriptor for one parameter of a Harmony patch method.
+    /// </summary>
     public sealed class PatchParamBinding
     {
         public PatchParamKind Kind;
@@ -60,6 +81,10 @@ namespace SilksongMobileAPI
         public bool NeedsRuntimeTypeCheck;
     }
 
+    /// <summary>
+    /// Fault-tolerant <see cref="System.Collections.IEnumerator"/> wrapper for coroutine postfixes that falls back to advancing
+    /// the original enumerator if the wrapper faults and ensures <see cref="FSMActivator"/> components finish enabling.
+    /// </summary>
     public sealed class SafeCoroutineEnumerator : System.Collections.IEnumerator
     {
         private readonly System.Collections.IEnumerator _orig;
@@ -69,6 +94,9 @@ namespace SilksongMobileAPI
         private readonly string _chainKey;
         private bool _wrapperFaulted;
 
+        /// <summary>
+        /// Creates a safe wrapper around <paramref name="wrapper"/> with fallback to <paramref name="orig"/>.
+        /// </summary>
         public SafeCoroutineEnumerator(System.Collections.IEnumerator orig, System.Collections.IEnumerator wrapper, object instance, string modName, string chainKey)
         {
             _orig = orig;
@@ -78,10 +106,14 @@ namespace SilksongMobileAPI
             _chainKey = chainKey ?? "";
         }
 
+        /// <summary>
+        /// Returns the current yielded object from the active wrapper or fallback original enumerator, logging exceptions safely.
+        /// </summary>
         public object Current
         {
             get
             {
+            // Skip non-byref HitInstance or multi-slot struct parameters (except GameManager.BeginSceneTransition).
                 try
                 {
                     if (!_wrapperFaulted && _wrapper != null)
@@ -94,10 +126,15 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Advances the wrapper coroutine, falling back to <see cref="_orig"/> on exception and restoring <see cref="FSMActivator"/> state on completion.
+        /// </summary>
         public bool MoveNext()
         {
             if (!_wrapperFaulted && _wrapper != null)
             {
+                        // Vanilla HealthManager::TakeDamage already executed HeroController.SilkGain(hitInstance) at IL_0674;
+                        // reverse the 1 silk gained when a prefix (e.g., CrossStitchMadness.HeroControllerPatch.SilkGainPrefix) returns false.
                 try
                 {
                     if (_wrapper.MoveNext())
@@ -114,6 +151,7 @@ namespace SilksongMobileAPI
 
             if (_orig != null && !ReferenceEquals(_orig, _wrapper))
             {
+            // 4. HK1 Boss Pogo Bounce & Horizontal Recoil Fix (HK1 scenes only)
                 try
                 {
                     if (_orig.MoveNext())
@@ -126,11 +164,17 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Attempts to reset the wrapped enumerator while catching unsupported reset exceptions.
+        /// </summary>
         public void Reset()
         {
             try { _wrapper?.Reset(); } catch (System.Exception __apiEx_3) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("RuntimeHybridCLRAdapterBuilder", "L120", __apiEx_3); }
         }
 
+        /// <summary>
+        /// Ensures <see cref="FSMActivator"/> FSMs and sprite animations are left enabled if a wrapped activation coroutine finishes or faults early.
+        /// </summary>
         private void EnsureFsmActivatorCompletedIfNeeded()
         {
             if (_instance is FSMActivator fsmAct && fsmAct != null)
@@ -154,6 +198,9 @@ namespace SilksongMobileAPI
         }
     }
 
+    /// <summary>
+    /// Represents a registered <c>MonoMod.RuntimeDetour.Hook</c> callback and its synthesized <c>orig</c> tracking delegate.
+    /// </summary>
     public sealed class MonoModDetourEntry
     {
         public string ModName;
@@ -162,6 +209,9 @@ namespace SilksongMobileAPI
         public Delegate OrigTrackDelegate;
     }
 
+    /// <summary>
+    /// Captures prefix execution state and optional saved arguments/result between <c>DispatchPrefix</c> and <c>DispatchPostfix</c>.
+    /// </summary>
     public struct ChainCallFrame
     {
         public Dictionary<string, object> StateDict;
@@ -172,6 +222,10 @@ namespace SilksongMobileAPI
         public bool HasSavedWillThrowTool;
     }
 
+    /// <summary>
+    /// Holds all Harmony prefixes, postfixes, finalizers, and MonoMod detours attached to a single target method,
+    /// along with target classification flags and lock-free dispatch arrays.
+    /// </summary>
     public sealed class MethodHookChain
     {
         public int ChainId;
@@ -182,6 +236,7 @@ namespace SilksongMobileAPI
         public Type ReturnType;
         public object DefaultReturnValue;
         public ParameterInfo[] TargetParams;
+        // Cached target-type and PlayMaker flags used to avoid reflection checks on hot dispatch paths.
         public bool IsEnemyJournalManager;
         public bool IsCustomSceneManager;
         public bool IsUIManagerOrMenuScreen;
@@ -190,6 +245,7 @@ namespace SilksongMobileAPI
         public int PlayMakerTargetKind; // 0 = None, 1 = Fsm, 2 = PlayMakerFSM, 3 = FsmState, 4 = FsmStateAction
         public bool HasModPlayMakerPatches;
         public bool IsLifecycleGuardOnlyChain;
+        // Mutable patch lists (locked on mutation) paired with immutable snapshot arrays for dispatch.
         public readonly List<PatchMethodMetadata> Prefixes = new List<PatchMethodMetadata>();
         public readonly List<PatchMethodMetadata> Postfixes = new List<PatchMethodMetadata>();
         public readonly List<PatchMethodMetadata> Finalizers = new List<PatchMethodMetadata>();
@@ -204,8 +260,13 @@ namespace SilksongMobileAPI
         public readonly Stack<ChainCallFrame> CallFrames = new Stack<ChainCallFrame>(4);
     }
 
+    /// <summary>
+    /// Central runtime registry and dispatcher for Harmony patches, MonoMod detours, fast-path delegates,
+    /// hook profiling, and managed combat/PlayMaker bridges under HybridCLR/IL2CPP.
+    /// </summary>
     public static class RuntimeHybridCLRAdapterBuilder
     {
+        // Fixed-capacity chain slot table and lookup maps keyed by canonical method signature.
         private const int MaxChains = 4096;
         private static readonly Dictionary<string, MethodHookChain> _chainsByKey = new Dictionary<string, MethodHookChain>(StringComparer.Ordinal);
         private static readonly MethodHookChain[] _chainsById = new MethodHookChain[MaxChains];
@@ -219,6 +280,9 @@ namespace SilksongMobileAPI
 
         private const BindingFlags AllFlags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.FlattenHierarchy;
 
+        /// <summary>
+        /// O(1) gate queried by precompiled/dynamic adapters to check whether <c>DispatchPrefix</c> needs to run for <paramref name="chainId"/>.
+        /// </summary>
         public static bool ShouldRunPrefix(int chainId)
         {
             if ((uint)chainId < MaxChains)
@@ -226,6 +290,9 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>
+        /// O(1) gate queried by precompiled/dynamic adapters to check whether <c>DispatchPostfix</c> needs to run for <paramref name="chainId"/>.
+        /// </summary>
         public static bool ShouldRunPostfix(int chainId)
         {
             if ((uint)chainId < MaxChains)
@@ -233,11 +300,15 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>
+        /// Removes prefixes, postfixes, and finalizers matching <paramref name="patchMethod"/> and/or <paramref name="ownerId"/> from <paramref name="targetMethod"/>'s hook chain.
+        /// </summary>
         public static bool RemovePatchFromChain(MethodBase targetMethod, MethodInfo patchMethod, string ownerId = null)
         {
             if (targetMethod == null) return false;
             string key = GetMethodKey(targetMethod);
             MethodHookChain chain;
+            // Create or look up the MethodHookChain entry and assign a unique chainId slot.
             lock (_chainsByKey)
             {
                 if (!_chainsByKey.TryGetValue(key, out chain) || chain == null)
@@ -285,6 +356,7 @@ namespace SilksongMobileAPI
             return removed;
         }
 
+        // Thread-local flag and generic tracker stubs used to detect whether a MonoMod detour invokes its orig delegate.
         [ThreadStatic]
         private static bool _monoModOrigCalled;
 
@@ -302,6 +374,9 @@ namespace SilksongMobileAPI
         private static TRet OrigTrackerRet4<T0, T1, T2, T3, TRet>(T0 a0, T1 a1, T2 a2, T3 a3) { _monoModOrigCalled = true; return default; }
         private static TRet OrigTrackerRet5<T0, T1, T2, T3, T4, TRet>(T0 a0, T1 a1, T2 a2, T3 a3, T4 a4) { _monoModOrigCalled = true; return default; }
 
+        /// <summary>
+        /// Builds a matching <c>orig</c> delegate for a MonoMod detour parameter type (up to 5 parameters) that marks <see cref="_monoModOrigCalled"/> when invoked.
+        /// </summary>
         private static Delegate BuildOrigTrackerDelegate(Type origDelegateType)
         {
             if (origDelegateType == null || !typeof(Delegate).IsAssignableFrom(origDelegateType)) return null;
@@ -336,11 +411,15 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Registers a MonoMod <c>On.*</c> detour onto <paramref name="targetMethod"/>'s hook chain and installs the underlying native hook if needed.
+        /// </summary>
         public static bool RegisterMonoModDetourChain(string modName, MethodBase targetMethod, MethodInfo detourMethod, object target)
         {
             if (targetMethod == null || detourMethod == null) return false;
             var dParams = detourMethod.GetParameters();
             if (dParams.Length == 0) return false;
+            // First detour parameter is always the orig delegate; synthesize a tracker delegate matching its signature.
             var origDel = BuildOrigTrackerDelegate(dParams[0].ParameterType);
             if (origDel == null) return false;
 
@@ -415,6 +494,9 @@ namespace SilksongMobileAPI
             return chain.NativeHookInstalled;
         }
 
+        /// <summary>
+        /// Unregisters all prefixes, postfixes, finalizers, and MonoMod detours belonging to <paramref name="modName"/> or <paramref name="modAssembly"/> across all hook chains.
+        /// </summary>
         public static int UnregisterAllHooksForMod(string modName, Assembly modAssembly = null)
         {
             int removedCount = 0;
@@ -426,6 +508,7 @@ namespace SilksongMobileAPI
             string modShort = modName ?? "";
             string asmName = modAssembly?.GetName()?.Name ?? "";
 
+            // Match entries by assembly reference, assembly name, or normalized mod name (ignoring spaces).
             bool MatchesMod(string entryModName, MethodInfo m)
             {
                 if (modAssembly != null && m?.DeclaringType?.Assembly == modAssembly)
@@ -473,9 +556,13 @@ namespace SilksongMobileAPI
             return removedCount;
         }
 
+        // Pre-boxed booleans reused by fast-path delegate invokers to avoid boxing allocations.
         private static readonly object BoxedTrue = true;
         private static readonly object BoxedFalse = false;
 
+        /// <summary>
+        /// Attempts to bind a zero-parameter static <c>void</c>/<c>bool</c> patch method to a closed delegate invoker without <c>MethodBase.Invoke</c>.
+        /// </summary>
         private static Func<object> TryBuildZeroArgFastInvoker(MethodInfo mi)
         {
             if (mi == null || !mi.IsStatic || mi.GetParameters().Length != 0) return null;
@@ -496,6 +583,9 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Generic helper creating a typed single-reference-argument <c>Action&lt;T0&gt;</c> wrapper for <see cref="TryBuildSingleInstanceFastInvoker"/>.
+        /// </summary>
         private static Func<object, object> CreateTypedSingleInstVoidInvoker<T0>(MethodInfo mi) where T0 : class
         {
             var act = (Action<T0>)Delegate.CreateDelegate(typeof(Action<T0>), mi, false);
@@ -503,6 +593,9 @@ namespace SilksongMobileAPI
             return inst => { act((T0)inst); return null; };
         }
 
+        /// <summary>
+        /// Generic helper creating a typed single-reference-argument <c>Func&lt;T0, bool&gt;</c> wrapper for <see cref="TryBuildSingleInstanceFastInvoker"/>.
+        /// </summary>
         private static Func<object, object> CreateTypedSingleInstBoolInvoker<T0>(MethodInfo mi) where T0 : class
         {
             var fn = (Func<T0, bool>)Delegate.CreateDelegate(typeof(Func<T0, bool>), mi, false);
@@ -510,6 +603,9 @@ namespace SilksongMobileAPI
             return inst => fn((T0)inst) ? BoxedTrue : BoxedFalse;
         }
 
+        /// <summary>
+        /// Attempts to bind a static 1-parameter (<c>__instance</c> reference type, <c>void</c>/<c>bool</c> return) patch method to a closed delegate invoker.
+        /// </summary>
         private static Func<object, object> TryBuildSingleInstanceFastInvoker(MethodInfo mi)
         {
             if (mi == null || !mi.IsStatic) return null;
@@ -534,6 +630,9 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Generic helper creating a typed two-reference-argument <c>Action&lt;T0, T1&gt;</c> wrapper for <see cref="TryBuildTwoArgInstArg0FastInvoker"/>.
+        /// </summary>
         private static Func<object, object, object> CreateTypedTwoArgVoidInvoker<T0, T1>(MethodInfo mi) where T0 : class where T1 : class
         {
             var act = (Action<T0, T1>)Delegate.CreateDelegate(typeof(Action<T0, T1>), mi, false);
@@ -541,6 +640,9 @@ namespace SilksongMobileAPI
             return (inst, a0) => { act((T0)inst, (T1)a0); return null; };
         }
 
+        /// <summary>
+        /// Generic helper creating a typed two-reference-argument <c>Func&lt;T0, T1, bool&gt;</c> wrapper for <see cref="TryBuildTwoArgInstArg0FastInvoker"/>.
+        /// </summary>
         private static Func<object, object, object> CreateTypedTwoArgBoolInvoker<T0, T1>(MethodInfo mi) where T0 : class where T1 : class
         {
             var fn = (Func<T0, T1, bool>)Delegate.CreateDelegate(typeof(Func<T0, T1, bool>), mi, false);
@@ -548,6 +650,9 @@ namespace SilksongMobileAPI
             return (inst, a0) => fn((T0)inst, (T1)a0) ? BoxedTrue : BoxedFalse;
         }
 
+        /// <summary>
+        /// Attempts to bind a static 2-parameter (<c>__instance</c> + <c>arg0</c> reference types, <c>void</c>/<c>bool</c> return) patch method to a closed delegate invoker.
+        /// </summary>
         private static Func<object, object, object> TryBuildTwoArgInstArg0FastInvoker(MethodInfo mi)
         {
             if (mi == null || !mi.IsStatic) return null;
@@ -573,6 +678,9 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Updates the O(1) <see cref="_shouldRunPrefix"/>, <see cref="_shouldRunPostfix"/>, and <see cref="MethodHookChain.IsLifecycleGuardOnlyChain"/> flags after chain mutation.
+        /// </summary>
         private static void UpdateChainFastPathFlags(MethodHookChain chain)
         {
             if (chain == null || (uint)chain.ChainId >= MaxChains) return;
@@ -600,6 +708,9 @@ namespace SilksongMobileAPI
                 (chain.PlayMakerTargetKind == 0 || (chain.PlayMakerTargetKind == 2 && !chain.HasModPlayMakerPatches));
         }
 
+        /// <summary>
+        /// Returns a thread-safe snapshot of all target methods currently tracked in hook chains.
+        /// </summary>
         public static IEnumerable<MethodBase> GetAllPatchedMethods()
         {
             lock (_allPatchedMethods)
@@ -608,6 +719,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Returns the numeric <c>ChainId</c> assigned to <paramref name="method"/>, or <c>0</c> if no chain is registered.
+        /// </summary>
         public static int GetChainIdForMethod(MethodBase method)
         {
             if (method == null) return 0;
@@ -620,6 +734,9 @@ namespace SilksongMobileAPI
             return 0;
         }
 
+        /// <summary>
+        /// Builds a Harmony <see cref="Patches"/> summary for <paramref name="method"/>, injecting compatibility dummy entries on <c>HealthManager.Hit</c> / <c>RunFSM.OnEnter</c> when queried by mod checks.
+        /// </summary>
         public static Patches GetPatchInfo(MethodBase method)
         {
             if (method == null)
@@ -674,6 +791,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Ensure WeaverCrest presence checks succeed for RunFSM.OnEnter and HealthManager.Hit queries.
             if (method != null && method.DeclaringType != null &&
                 (method.DeclaringType.Name == "RunFSM" || method.DeclaringType.Name == "HealthManager") &&
                 (method.Name == "OnEnter" || method.Name == "Hit"))
@@ -692,6 +810,9 @@ namespace SilksongMobileAPI
             return new Patches(preArr, postArr, Array.Empty<Patch>(), finArr);
         }
 
+        /// <summary>
+        /// Formats the canonical <c>DeclaringType::MethodName(ParamTypes)</c> key used to index hook chains.
+        /// </summary>
         public static string GetMethodKey(MethodBase m)
         {
             if (m == null) return "";
@@ -700,11 +821,15 @@ namespace SilksongMobileAPI
             return $"{m.DeclaringType?.FullName ?? ""}::{m.Name}({pSig})";
         }
 
+        /// <summary>
+        /// Determines whether installing a native Harmony trampoline on <paramref name="targetMethod"/> should be skipped for IL2CPP/AOT stability, ARM64 struct-ABI safety, or mobile performance.
+        /// </summary>
         private static bool ShouldSkipProblematicNativeHook(string modName, MethodBase targetMethod, string key)
         {
             string declName = targetMethod.DeclaringType?.FullName ?? targetMethod.DeclaringType?.Name ?? "";
             string mName = targetMethod.Name ?? "";
 
+            // Needleforge: skip hooks on System.Enum, UI/tool extension helpers, and inventory crest UI classes.
             if (string.Equals(modName, "Needleforge", StringComparison.OrdinalIgnoreCase) ||
                 (modName != null && modName.IndexOf("needleforge", StringComparison.OrdinalIgnoreCase) >= 0))
             {
@@ -742,16 +867,19 @@ namespace SilksongMobileAPI
             {
                 return true;
             }
+            // Skip native detours returning multi-slot structs on ARM64 to avoid ABI/HFA marshaling mismatches.
             if (targetMethod is MethodInfo retMi && IsMultiSlotValueType(retMi.ReturnType))
             {
                 return true;
             }
 
+            // HealthManager hit/damage/die hooks are bridged via managed hit paths rather than native detours.
             if (declName == "HealthManager" &&
                 (mName == "Hit" || mName == "TakeDamage" || mName == "ApplyExtraDamage" || mName == "ApplyTagDamage" || mName == "Die"))
             {
                 return true;
             }
+            // Skip generic types/definitions and Unity/save serialization wrapper classes.
             if (targetMethod.DeclaringType != null &&
                 (targetMethod.DeclaringType.IsGenericType || targetMethod.DeclaringType.IsGenericTypeDefinition ||
                  declName.StartsWith("SerializableNamedList", StringComparison.Ordinal) ||
@@ -779,6 +907,7 @@ namespace SilksongMobileAPI
                 return true;
             }
 
+            // Skip hot per-frame engine/PlayMaker/HUD update loops that would incur excessive bridge overhead.
             if (declName == "HutongGames.PlayMaker.Fsm" &&
                 (mName == "Update" || mName == "FixedUpdate" || mName == "LateUpdate"))
             {
@@ -840,6 +969,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // WeaverCrest/Weaver*: skip audio, Needolin, inventory input, PlayMaker switch/action, and AudioSource hooks.
             if (string.Equals(modName, "WeaverCrest", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(modName, "Weaver_Crest", StringComparison.OrdinalIgnoreCase) ||
                 (modName != null && modName.StartsWith("Weaver", StringComparison.OrdinalIgnoreCase)))
@@ -864,6 +994,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Stitchwork: skip save/menu/UI/audio/tk2d hooks that interfere with mobile lifecycle or UI.
             if (string.Equals(modName, "Stitchwork", StringComparison.OrdinalIgnoreCase))
             {
                 if (declName == "PlayerData" ||
@@ -891,6 +1022,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // PharloomsGlory: skip hot audio, range update, map/lighting/color hooks.
             if (string.Equals(modName, "PharloomsGlory", StringComparison.OrdinalIgnoreCase))
             {
                 if (declName == "UnityEngine.AudioSource" ||
@@ -908,6 +1040,7 @@ namespace SilksongMobileAPI
                 return true;
             }
 
+            // DamageHero.NailClash is bridged via InvokeBridgedDamageHeroNailClash rather than native hooking.
             if (declName == "DamageHero" && mName == "NailClash")
             {
                 return true;
@@ -925,10 +1058,14 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Returns <c>true</c> if <paramref name="pt"/> is a non-byref value type that may span multiple ARM64 ABI slots or require special struct marshaling.
+        /// </summary>
         public static bool IsMultiSlotValueType(Type pt)
         {
             if (pt == null || pt.IsByRef || !pt.IsValueType || pt.IsPrimitive || pt.IsEnum) return false;
             string fn = pt.FullName ?? pt.Name ?? "";
+            // Allow single-word or small safe Unity structs that fit cleanly in native trampoline adapters.
             if (fn == "System.Void" || fn == "System.IntPtr" || fn == "System.UIntPtr" ||
                 fn == "UnityEngine.Vector2" || fn == "UnityEngine.Vector2Int" ||
                 fn == "UnityEngine.Color32" || fn == "UnityEngine.LayerMask" ||
@@ -956,6 +1093,9 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>
+        /// Returns <c>true</c> if any parameter in <paramref name="targetParams"/> is a multi-slot value type per <see cref="IsMultiSlotValueType"/>.
+        /// </summary>
         public static bool HasMultiSlotValueTypeParameter(ParameterInfo[] targetParams)
         {
             if (targetParams == null || targetParams.Length == 0) return false;
@@ -967,6 +1107,9 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Classifies PlayMaker target methods into bridge dispatch categories (<c>2</c> = <see cref="PlayMakerFSM"/> lifecycle, <c>4</c> = <c>SendRandomEventV4</c>, <c>0</c> = none).
+        /// </summary>
         private static int ClassifyPlayMakerTargetKind(Type declType, string methodName)
         {
             if (declType == null) return 0;
@@ -980,6 +1123,9 @@ namespace SilksongMobileAPI
             return 0;
         }
 
+        /// <summary>
+        /// Registers or appends Harmony prefix/postfix/finalizer patches onto the <see cref="MethodHookChain"/> for <paramref name="targetMethod"/> and installs its native or woven hook if needed.
+        /// </summary>
         public static bool RegisterOrUpdateHookChain(
             string modName,
             MethodBase targetMethod,
@@ -1014,6 +1160,7 @@ namespace SilksongMobileAPI
                 return true;
             }
             bool skipNativeInstall = ShouldSkipProblematicNativeHook(modName, targetMethod, key);
+            // HitInstance, Die, and NailClash chains are still recorded so managed bridges can invoke them even when native hooking is skipped.
             bool isBridgedHitInstanceChain =
                 key == "HealthManager::Hit(HitInstance)" ||
                 key == "HealthManager::TakeDamage(HitInstance)" ||
@@ -1075,6 +1222,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Build metadata and insert into priority-sorted prefix/postfix/finalizer lists without duplicates.
             string effectiveOwner = string.IsNullOrEmpty(ownerId) ? modName : ownerId;
             if (prefixMethod != null)
             {
@@ -1143,6 +1291,9 @@ namespace SilksongMobileAPI
             return chain.NativeHookInstalled;
         }
 
+        /// <summary>
+        /// Installs a native Harmony detour for <paramref name="chain"/> using <see cref="PrecompiledHookPool"/>, <see cref="CecilRuntimeRewriter"/>, or a direct mobile hook fallback; woven managed targets return true immediately.
+        /// </summary>
         private static bool InstallNativeHookForChain(string modName, int chainId, MethodHookChain chain, MethodInfo singlePrefix, MethodInfo singlePostfix)
         {
             try
@@ -1155,6 +1306,7 @@ namespace SilksongMobileAPI
                     SilksongMobileAPIPlugin.LogDiagnosticInfo($"[AdapterBuilder] Skipping non-essential quest completion hook on {declTypeName}.{targetMi.Name} for mobile stability.");
                     return false;
                 }
+                // Targets inside managed PC mod or pre-woven support assemblies invoke dispatchers directly without native detours.
                 string declAsmName = targetMi.DeclaringType?.Assembly?.GetName()?.Name ?? "";
                 if (HarmonyBridge.IsManagedPcModAssembly(targetMi.DeclaringType?.Assembly) ||
                     declAsmName.IndexOf("SilksongMobileAPI", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -1166,6 +1318,7 @@ namespace SilksongMobileAPI
                     SilksongMobileAPIPlugin.LogDiagnosticInfo($"[AdapterBuilder] Activated managed woven hook for {chain.Key} (mod='{modName}', chainId={chainId}, ret={targetMi.ReturnType?.Name ?? "void"})");
                     return true;
                 }
+                // Try AOT precompiled hook pool first, then dynamic Cecil rewriter if needed.
                 bool usedPool = PrecompiledHookPool.TryAcquireHookPair(chainId, targetMi, out var dynPre, out var dynPost);
                 if ((usedPool || CecilRuntimeRewriter.TryBuildDynamicHookPair(chainId, targetMi, out dynPre, out dynPost)) && dynPre != null && dynPost != null)
                 {
@@ -1190,6 +1343,7 @@ namespace SilksongMobileAPI
                 SilksongMobileAPIPlugin.LogDiagnosticWarn($"[AdapterBuilder] Dynamic hook generation fallback for {chain.Key}: {ex.Message}");
             }
 
+            // Direct Harmony patch fallback for internal SilksongMobileAPI hooks whose signatures exactly match the target.
             if (string.Equals(modName, "SilksongMobileAPI", StringComparison.OrdinalIgnoreCase))
             {
                 try
@@ -1214,6 +1368,9 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Checks whether static <paramref name="hook"/> can be attached directly to <paramref name="chain"/> without an adapter (only optional <c>__instance</c>, exact target parameters, and optional <c>__result</c>).
+        /// </summary>
         private static bool IsDirectlyCompatibleWithMobileHook(MethodHookChain chain, MethodInfo hook, bool isPostfix)
         {
             if (hook == null || !hook.IsStatic) return false;
@@ -1237,6 +1394,9 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>
+        /// Analyzes <paramref name="patchMethod"/> attributes and parameter names to build its <see cref="PatchMethodMetadata"/>, parameter bindings, fast-path delegates, and mod-specific guard flags.
+        /// </summary>
         private static PatchMethodMetadata BuildPatchMethodMetadata(string modName, MethodHookChain chain, MethodInfo patchMethod, int priority)
         {
             var prioAttr = HarmonyBridge.GetCustomAttributeSafe<HarmonyPriority>(patchMethod, true)
@@ -1253,6 +1413,7 @@ namespace SilksongMobileAPI
             bool needsAnyTypeCheck = false;
             bool hasAnyByRef = false;
 
+            // Resolve Harmony injection parameters (__instance, __result, __state, ___field, __N, or target param names).
             for (int i = 0; i < patchParams.Length; i++)
             {
                 var pp = patchParams[i];
@@ -1262,6 +1423,7 @@ namespace SilksongMobileAPI
                 var cleanType = isByRef ? pType.GetElementType() : pType;
                 string name = pp.Name ?? "";
 
+                // Apply parameter-level, method-level, or class-level [HarmonyArgument] remappings first.
                 var paramArgAttr = HarmonyBridge.GetCustomAttributeSafe<HarmonyArgument>(pp, false);
                 int explicitIndex = -1;
                 if (paramArgAttr != null)
@@ -1336,6 +1498,7 @@ namespace SilksongMobileAPI
                 }
                 else
                 {
+                    // Match against target parameter names (exact Ordinal first, then OrdinalIgnoreCase), else fall back to declaring-type fields or return value.
                     int matchedIdx = -1;
                     for (int t = 0; t < chain.TargetParams.Length; t++)
                     {
@@ -1427,6 +1590,7 @@ namespace SilksongMobileAPI
             bool isWeaverCost = (dtName == "SilkMechanics" && (pmName == "ThreadCost" || pmName == "PayMissed" || pmName == "ChargedAttackCost" || pmName == "DashAttackCost")) ||
                                 (dtName == "MaskTrade" && (pmName == "MaskCost" || pmName == "PayCosts"));
 
+            // Identify eligible zero-arg, single-__instance, and (__instance, arg0) fast-path delegate candidates.
             bool singleInstFast = bindings.Length == 1 && !hasAnyByRef && bindings[0].Kind == PatchParamKind.Instance;
             bool zeroArgFast = bindings.Length == 0 && !hasAnyByRef;
             bool twoArgInstArg0Fast = bindings.Length == 2 && !hasAnyByRef &&
@@ -1465,6 +1629,9 @@ namespace SilksongMobileAPI
             };
         }
 
+        /// <summary>
+        /// Walks <paramref name="t"/>'s inheritance hierarchy up to <see cref="object"/> to locate a field or auto-property backing field matching <paramref name="fieldName"/>.
+        /// </summary>
         public static FieldInfo FindFieldInHierarchy(Type t, string fieldName)
         {
             while (t != null && t != typeof(object))
@@ -1476,6 +1643,9 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Dispatches managed zero-argument postfixes and finalizers for <paramref name="methodKey"/>, ensuring custom nail slash collider/anim readiness around <c>StartAttack()</c>.
+        /// </summary>
         public static void DispatchManagedZeroArgPostfix(string methodKey, object instance)
         {
             if (string.IsNullOrEmpty(methodKey)) return;
@@ -1498,6 +1668,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Central Harmony/MonoMod prefix dispatcher for <paramref name="chainId"/>: applies fast-path guards, PlayMaker preparation, MonoMod detours, and Harmony prefix chains.
+        /// Returns <c>true</c> to run the original method (or forward prefix state to postfix) or <c>false</c> to skip it.
+        /// </summary>
         public static bool DispatchPrefix(int chainId, object instance, object[] args, ref object resultBox)
         {
             if ((uint)chainId >= MaxChains) return true;
@@ -1508,6 +1682,7 @@ namespace SilksongMobileAPI
             if (chain.IsLifecycleGuardOnlyChain && !AssetHelperBridge.IsExtractingPharloomsGloryScene)
                 return true;
 
+            // Suppress non-allowlisted component/scene lifecycle calls while extracting Pharloom's Glory scenes.
             if (AssetHelperBridge.IsExtractingPharloomsGloryScene)
             {
                 if (instance is UnityEngine.Component extComp)
@@ -1538,6 +1713,7 @@ namespace SilksongMobileAPI
                 HarmonyBridge.EnsureCustomNailSlashFieldsReady_Prefix(instance);
             }
 
+            // Prepare PlayMaker FSMs/states/actions ahead of mod patches based on the target PlayMaker type.
             int pmKind = chain.PlayMakerTargetKind;
             if (pmKind != 0 && instance != null)
             {
@@ -1560,6 +1736,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Fallback DownSlash -> "v3 Down Slash" clip lookup when HeroAnimationController.GetClip cannot find DownSlash.
             if (args != null && args.Length == 1 && args[0] is string reqClip && reqClip == "DownSlash" &&
                 instance is HeroAnimationController hacGet && chain.Key == "HeroAnimationController::GetClip(System.String)")
             {
@@ -1579,6 +1756,7 @@ namespace SilksongMobileAPI
                 catch { }
             }
 
+            // Execute MonoMod On.* detours; skip original if a detour returns without invoking its orig delegate.
             MonoModDetourEntry[] monoDetours = chain.MonoModDetourArray;
             if (monoDetours.Length > 0)
             {
@@ -1633,6 +1811,7 @@ namespace SilksongMobileAPI
 
             bool runOriginal = true;
 
+            // Invoke each eligible Harmony prefix in priority order, using fast-path delegates when available.
             for (int i = 0; i < prefixes.Length; i++)
             {
                 var p = prefixes[i];
@@ -1657,6 +1836,7 @@ namespace SilksongMobileAPI
                     long t0 = EnableHookProfiler ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
                     if (p.IsToolGuardStringPrefix)
                     {
+                        // Fast inline guard for ToolItemManager.IsToolEquipped(string) when tool name or PlayerData is missing.
                         string toolNameArg = (args != null && args.Length > 0) ? args[0] as string : null;
                         if (string.IsNullOrEmpty(toolNameArg) || !PlayerData.HasInstance || PlayerData.instance == null)
                         {
@@ -1721,6 +1901,7 @@ namespace SilksongMobileAPI
 
             if (!runOriginal)
             {
+                // If the skipped method has a non-default prefix result that postfixes need, push a frame so DispatchPostfix runs with the saved result/args.
                 if (ShouldForwardPrefixResultThroughPostfix(chain, resultBox))
                 {
                     object[] savedArgsCopy = null;
@@ -1756,6 +1937,7 @@ namespace SilksongMobileAPI
                 return false;
             }
 
+            // Re-dispatch HeroAnimationController.Play when a prefix rewrote the clip name argument.
             if (origArg0String != null && args != null && args.Length == 2 &&
                 args[0] is string updatedClipName && !string.Equals(origArg0String, updatedClipName, StringComparison.Ordinal) &&
                 instance is HeroAnimationController hacPlay && chain.Key == "HeroAnimationController::Play(System.String,System.Single)")
@@ -1781,6 +1963,9 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>
+        /// Determines whether a non-null, non-default prefix <paramref name="resultBox"/> should be forwarded through <see cref="DispatchPostfix"/> instead of short-circuiting immediately.
+        /// </summary>
         private static bool ShouldForwardPrefixResultThroughPostfix(MethodHookChain chain, object resultBox)
         {
             if (chain == null || chain.ReturnType == null || chain.ReturnType == typeof(void) || resultBox == null)
@@ -1795,6 +1980,9 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>
+        /// Central Harmony postfix dispatcher for <paramref name="chainId"/>: pops any saved <see cref="ChainCallFrame"/>, restores skipped prefix state if needed, and runs postfixes and finalizers.
+        /// </summary>
         public static void DispatchPostfix(int chainId, object instance, object[] args, ref object resultBox)
         {
             if ((uint)chainId >= MaxChains) return;
@@ -1820,6 +2008,7 @@ namespace SilksongMobileAPI
             ToolItem savedWillThrow = null;
             bool hasSavedWillThrow = false;
 
+            // Pop matching prefix call frame state if DispatchPrefix pushed one for this invocation.
             if (chain.PendingCallFramesCount > 0)
             {
                 lock (chain.CallFrames)
@@ -1851,6 +2040,9 @@ namespace SilksongMobileAPI
             InvokeChainPostfixesAndFinalizers(chain, instance, args, ref resultBox, stateDict, runOriginal);
         }
 
+        /// <summary>
+        /// Executes all eligible postfixes and finalizers on <paramref name="chain"/>, wrapping coroutine return values in <see cref="SafeCoroutineEnumerator"/> and finalizing PlayMaker/NailSlash state.
+        /// </summary>
         private static void InvokeChainPostfixesAndFinalizers(
             MethodHookChain chain,
             object instance,
@@ -1921,6 +2113,7 @@ namespace SilksongMobileAPI
                         stateDict[stateKey] = stateVal;
                     }
 
+                    // Propagate compatible postfix return values; wrap IEnumerator passthroughs in SafeCoroutineEnumerator.
                     if (p.Method.ReturnType != typeof(void) && chain.ReturnType != typeof(void) && chain.ReturnType.IsAssignableFrom(p.Method.ReturnType))
                     {
                         if (ret is System.Collections.IEnumerator retEnum && chain.ReturnType == typeof(System.Collections.IEnumerator))
@@ -1945,6 +2138,7 @@ namespace SilksongMobileAPI
                 HarmonyBridge.EnsureCustomNailSlashColliderActive_Postfix(instance);
             }
 
+            // Lock/sanitize states modified by PlayMakerFSM mod postfixes so PlayMaker LoadActions does not clobber them.
             if (pmKind == 2 && chain.HasModPlayMakerPatches && instance is PlayMakerFSM donePfsm)
             {
                 PlayMakerHybridCLRBridge.FinalizePlayMakerFsmStatesAfterModPatch(donePfsm);
@@ -1983,11 +2177,15 @@ namespace SilksongMobileAPI
             }
         }
 
+        // Per-frame and 0.5s caches for Weaver Crest / ThreadNeedle fast-path patch gating.
         private static int _weaverCrestCacheFrame = -1;
         private static bool _weaverCrestEquippedCached;
         private static float _threadNeedleCacheTime = -10f;
         private static bool _threadNeedleActiveCached;
 
+        /// <summary>
+        /// Returns whether the <c>Weaver_Codex</c> crest is currently equipped, cached once per rendered frame.
+        /// </summary>
         private static bool IsWeaverCrestEquippedFast()
         {
             int f = Time.frameCount;
@@ -2000,6 +2198,9 @@ namespace SilksongMobileAPI
             return _weaverCrestEquippedCached;
         }
 
+        /// <summary>
+        /// Returns whether either the Weaver Crest or <c>Weaver_ThreadNeedle</c> tool is active, caching tool queries for 0.5 seconds.
+        /// </summary>
         private static bool IsWeaverOrThreadNeedleActiveFast()
         {
             if (IsWeaverCrestEquippedFast()) return true;
@@ -2017,6 +2218,9 @@ namespace SilksongMobileAPI
             return _threadNeedleActiveCached;
         }
 
+        /// <summary>
+        /// Evaluates per-patch enable flags, mod-specific scene/equipment fast guards, and runtime parameter type checks before invoking <paramref name="meta"/>.
+        /// </summary>
         private static bool CanInvokePatchForInstanceAndResult(
             PatchMethodMetadata meta,
             object instance,
@@ -2026,6 +2230,7 @@ namespace SilksongMobileAPI
             if (meta == null) return false;
             if (DisabledModHookOwners.Count > 0 && !string.IsNullOrEmpty(meta.ModName) && DisabledModHookOwners.Contains(meta.ModName))
                 return false;
+            // Skip per-frame WeaverCrestMod patches when paused or when the relevant crest/tool is inactive.
             if (meta.IsWeaverPerFrameCrestPatch)
             {
                 if (Time.timeScale == 0f || !IsWeaverCrestEquippedFast())
@@ -2038,6 +2243,7 @@ namespace SilksongMobileAPI
             }
             if (meta.IsWeaverCostPatch && HarmonyBridge.FreeWeaverAttacksNoSilkDrain)
                 return false;
+            // Restrict FinalJudge FsmState.OnEnter hooks strictly to the Coral_Judge_Arena scene.
             if (meta.IsFinalJudgeFsmStateEnter)
             {
                 var gm = GameManager._instance;
@@ -2090,6 +2296,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        // Hook profiler toggle, synchronization lock, per-mod/per-method counters, and dynamically paused mod owner set.
         public static bool EnableHookProfiler;
         private static readonly object _hookProfilerLock = new object();
         private static readonly Dictionary<string, long> _modHookTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -2099,6 +2306,9 @@ namespace SilksongMobileAPI
         private static readonly Dictionary<string, long> _methodHookCalls = new Dictionary<string, long>(StringComparer.Ordinal);
         public static readonly HashSet<string> DisabledModHookOwners = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Accumulates execution ticks, call counts, and peak duration for a mod owner and optional target method key under <see cref="_hookProfilerLock"/>.
+        /// </summary>
         public static void RecordModHookTime(string modName, string methodKey, long elapsedStopwatchTicks)
         {
             try
@@ -2124,6 +2334,9 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>
+        /// Clears all accumulated per-mod and per-method hook profiler statistics.
+        /// </summary>
         public static void ResetHookProfiler()
         {
             lock (_hookProfilerLock)
@@ -2136,6 +2349,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Returns the highest-overhead profiled external mod owner that is not already paused in <see cref="DisabledModHookOwners"/>, or <c>null</c> if none qualify.
+        /// </summary>
         public static string GetSlowestProfiledModName()
         {
             List<KeyValuePair<string, long>> snapshot;
@@ -2147,6 +2363,7 @@ namespace SilksongMobileAPI
             for (int i = 0; i < snapshot.Count; i++)
             {
                 var kv = snapshot[i];
+                // Skip internal API/bridge owners and mods whose hooks are already disabled.
                 if (!kv.Key.StartsWith("SilksongMobileAPI", StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(kv.Key, "I18NBridge", StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(kv.Key, "AssetBundleShaderRebinder", StringComparison.OrdinalIgnoreCase) &&
@@ -2158,6 +2375,9 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Formats sorted per-mod hook timing summaries and the top 8 slowest hooked methods for diagnostic overlay/logging output.
+        /// </summary>
         public static List<string> GetHookProfilerSummaryLines()
         {
             var lines = new List<string>();
@@ -2209,6 +2429,9 @@ namespace SilksongMobileAPI
             return lines;
         }
 
+        /// <summary>
+        /// Populates the reflection invocation argument array for <paramref name="meta"/> according to its precomputed <see cref="PatchParamBinding"/> list, reusing cached buffers when non-reentrant.
+        /// </summary>
         private static object[] PrepareInvokeArgs(
             PatchMethodMetadata meta,
             MethodHookChain chain,
@@ -2221,6 +2444,7 @@ namespace SilksongMobileAPI
         {
             var bindings = meta.Bindings;
             if (bindings == null || bindings.Length == 0) return Array.Empty<object>();
+            // Single-__instance non-reentrant fast path reuses a 1-element array without iterating bindings.
             if (meta.CanUseSingleInstanceFastPath && meta.SingleInstanceArgBuffer != null && meta.InUseDepth == 0)
             {
                 meta.SingleInstanceArgBuffer[0] = instance;
@@ -2270,6 +2494,7 @@ namespace SilksongMobileAPI
                             arr[i] = b.DefaultValue;
                         break;
                     case PatchParamKind.FieldAccess:
+                        // Harmony triple-underscore (___field) read access via cached FieldInfo.
                         if (b.TargetField != null)
                         {
                             try { arr[i] = b.TargetField.GetValue(b.TargetField.IsStatic ? null : instance); }
@@ -2288,6 +2513,9 @@ namespace SilksongMobileAPI
             return arr;
         }
 
+        /// <summary>
+        /// Propagates mutated <c>ref</c>/<c>out</c> Harmony patch parameters back into <paramref name="resultBox"/>, <paramref name="stateVal"/>, <paramref name="targetArgs"/>, or target fields.
+        /// </summary>
         private static void WriteBackInvokeArgs(
             PatchMethodMetadata meta,
             MethodHookChain chain,
@@ -2328,13 +2556,18 @@ namespace SilksongMobileAPI
             }
         }
 
+        // Tracks an enemy whose HealthManager.Hit prefix zeroed DamageDealt pre-damage so HP can be restored if native damage still lands in the same frame.
         public static HealthManager LastPreDamageZeroedHitHm;
         public static int LastPreDamageZeroedHitTargetHp;
         public static int LastPreDamageZeroedHitFrame = -1;
 
+        /// <summary>
+        /// Runs <c>HealthManager::Hit(HitInstance)</c> prefixes ahead of native damage with a synthesized <see cref="HitInstance"/> and records zeroed hits for same-frame HP restoration.
+        /// </summary>
         public static void InvokePreDamageHitInstanceChains(HealthManager hm, int cardinalDirection, AttackTypes attackType, SpecialTypes specialType)
         {
             if (hm == null) return;
+            // 0. HealthManager::Hit(HitInstance) (postfixes only; prefixes already ran pre-damage in InvokePreDamageHitInstanceChains)
             MethodHookChain hitChain = null;
             lock (_chainsByKey)
             {
@@ -2345,6 +2578,7 @@ namespace SilksongMobileAPI
             if (hitPrefixes == null || hitPrefixes.Length == 0) return;
 
             int defaultDmg = (PlayerData.instance != null && PlayerData.instance.nailDamage > 0) ? PlayerData.instance.nailDamage : 5;
+            // Synthesize a representative HitInstance for prefixes inspecting incoming damage/direction before TakeDamage runs.
             var synthHit = new HitInstance
             {
                 Source = HeroController.SilentInstance != null ? HeroController.SilentInstance.gameObject : null,
@@ -2388,6 +2622,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Dispatches bridged <c>DamageHero::NailClash</c> prefix/postfix hooks and applies the Pale Automaton parry freeze moment when active.
+        /// </summary>
         public static void InvokeBridgedDamageHeroNailClash(DamageHero dh, float direction, string colliderTag, Vector3 clasherPos, bool isPrefix)
         {
             if (dh == null) return;
@@ -2411,6 +2648,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Lazily cache the DamageHero::NailClash hook chain on first invocation.
             MethodHookChain ncChain = _cachedNailClashChain;
             if (ncChain == null && !_nailClashChainLookupDone)
             {
@@ -2457,9 +2695,13 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Executes bridged <c>HealthManager::Hit</c>, <c>TakeDamage</c>, <c>HeroController::SilkGain</c>, <c>NailHitEnemy</c> chains and HK1 boss pogo/recoil recovery when native IL2CPP calls skip managed wrappers.
+        /// </summary>
         public static void InvokeSkippedHitInstanceChains(HealthManager hm, ref HitInstance hit)
         {
             if (hm == null) return;
+            // Restore HP if a pre-damage Hit prefix already zeroed DamageDealt earlier this frame.
             if (ReferenceEquals(hm, LastPreDamageZeroedHitHm) && LastPreDamageZeroedHitFrame == Time.frameCount)
             {
                 hm.hp = LastPreDamageZeroedHitTargetHp;
@@ -2527,6 +2769,7 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // 1. HealthManager::TakeDamage(HitInstance) prefixes and HP compensation when prefixes alter DamageDealt.
             if (tdChain != null)
             {
                 int origDamage = hit.DamageDealt;
@@ -2697,6 +2940,7 @@ namespace SilksongMobileAPI
                         if (AssetHelperBridge.IsHkCoreSceneKey(activeScene, out _))
                         {
                             _lastHkPogoBounceTime = Time.unscaledTime;
+                            // Cache HeroController bounce/recoil methods once for HK1 scene pogo/recoil dispatch.
                             if (!_hkPogoMethodsCached)
                             {
                                 _hkPogoMethodsCached = true;
@@ -2731,6 +2975,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        // Cooldown timestamp and cached HeroController reflection handles for the HK1 scene pogo/recoil workaround.
         private static float _lastHkPogoBounceTime = -1f;
         private static bool _hkPogoMethodsCached;
         private static MethodInfo _hcBounceMi;
@@ -2739,6 +2984,9 @@ namespace SilksongMobileAPI
         private static MethodInfo _hcRecoilLeftMi;
         private static MethodInfo _hcRecoilRightMi;
 
+        /// <summary>
+        /// Dispatches any registered <c>HealthManager::Die(...)</c> prefix and postfix chains using fields extracted from <paramref name="lastHit"/>.
+        /// </summary>
         public static void InvokeBridgedHealthManagerDieChains(HealthManager hm, HitInstance lastHit)
         {
             if (hm == null) return;
@@ -2759,6 +3007,7 @@ namespace SilksongMobileAPI
             for (int c = 0; c < dieChains.Count; c++)
             {
                 var dieChain = dieChains[c];
+                // Map up to 8 HealthManager.Die parameters from the final HitInstance.
                 int pLen = dieChain.TargetParams != null ? dieChain.TargetParams.Length : 0;
                 var dieArgs = new object[pLen];
                 if (pLen > 0) dieArgs[0] = (float?)lastHit.Direction;
@@ -2810,6 +3059,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Returns a cached boxed default value for value type <paramref name="t"/>, or <c>null</c> for reference types and <c>void</c>.
+        /// </summary>
         public static object GetDefaultValue(Type t)
         {
             if (t == null || !t.IsValueType || t == typeof(void)) return null;

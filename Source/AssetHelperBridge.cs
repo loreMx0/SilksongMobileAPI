@@ -1,3 +1,14 @@
+// ============================================================================
+// AssetHelperBridge.cs
+// Android AssetBundle, Addressables, shader/VRAM, and boss/mod runtime bridge
+// for Silksong Mobile (IRIS). Coalesces cross-scene asset extraction via
+// AndroidSceneAssetRepacker, repairs unsupported desktop shaders, enforces
+// mobile texture VRAM budgets, preloads shelf/borrow bundles (Bonemaster,
+// Third Acolyte, Weaver Crest, Pharloom's Glory, Revolt & Devotion), hosts
+// boss-specific Android fixes (Pale Automaton, Aeternal Everwatcher, Lost &
+// Chained, Final Judge, Rebellious Second Sentinel, Boss Rush), and bridges
+// Hollow Knight (HkCore / HkBossLoader) scenes, Godhome statues, and Pantheons.
+// ============================================================================
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -15,6 +26,9 @@ using UnityEngine.ResourceManagement.ResourceProviders;
 
 namespace SilksongMobileAPI
 {
+    /// <summary>
+    /// Central Android asset, shader, scene-extraction, boss-fix, and HK1/Godhome compatibility bridge.
+    /// </summary>
     public static class AssetHelperBridge
     {
         private static Shader _cachedAndroidSpriteDefaultShader;
@@ -23,8 +37,10 @@ namespace SilksongMobileAPI
         public static int MaxModTextureDimension = 2048;
         public static int DownscaledTextureCount;
 
+        /// <summary>Returns a cached Android-compatible fallback shader (particle or default sprite) when a PC shader is unsupported.</summary>
         public static Shader GetFallbackAndroidShader(string originalShaderName = null)
         {
+                // Generic fallback load for any UnityEngine.Object asset type.
             try
             {
                 if (!string.IsNullOrEmpty(originalShaderName) &&
@@ -35,17 +51,22 @@ namespace SilksongMobileAPI
                         _cachedAndroidParticleShader = Shader.Find("Particles/Standard Unlit") ?? Shader.Find("Mobile/Particles/Additive") ?? Shader.Find("Sprites/Default");
                     if (_cachedAndroidParticleShader != null)
                         return _cachedAndroidParticleShader;
+                // Batch extraction runs during FastPreloaderUI on Menu_Title.
                 }
                 if (_cachedAndroidSpriteDefaultShader == null)
                     _cachedAndroidSpriteDefaultShader = Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
                 return _cachedAndroidSpriteDefaultShader;
+                        // Fallback cleanly to downscaled RGBA32 if 16-bit conversion fails
             }
+            // Return null for truncated or unsupported WAV payloads.
             catch { return null; }
         }
 
+        /// <summary>Replaces broken or desktop-only shaders on a Material with a supported Android shader to prevent pink rendering.</summary>
         public static void RepairMaterialShaderIfUnsupported(Material mat)
         {
             if (mat == null) return;
+                // Remove CameraControlAnimationEvents so spawned ground spears do not trigger camera shake/locks.
             try
             {
                 var sh = mat.shader;
@@ -68,12 +89,15 @@ namespace SilksongMobileAPI
                     EnforceMobileTextureVramGuard(t2d);
                 }
             }
+                // Continue to bundle/Addressables fallback if Resources enumeration fails.
             catch { }
         }
 
+        /// <summary>Downscales oversized mod textures beyond MaxModTextureDimension to protect Android GPU memory.</summary>
         public static void EnforceMobileTextureVramGuard(Texture2D tex)
         {
             if (tex == null || MaxModTextureDimension <= 0) return;
+            // 7. Pre-build BossKit.Fight.Prop.Blueprint for Bonemaster.Boss.Bones.Spear at the loading screen
             try
             {
                 int w = tex.width;
@@ -86,6 +110,7 @@ namespace SilksongMobileAPI
 
                 RenderTexture rt = RenderTexture.GetTemporary(newW, newH, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Default);
                 RenderTexture prev = RenderTexture.active;
+                        // Clean up any remaining PC components on Bonemaster
                 try
                 {
                     Graphics.Blit(tex, rt);
@@ -101,6 +126,7 @@ namespace SilksongMobileAPI
                     RenderTexture.ReleaseTemporary(rt);
                 }
             }
+            // Abort gracefully if Addressables cannot resolve the scene key.
             catch { }
         }
         private static readonly Dictionary<string, PropertyInfo> _handlePropCache = new Dictionary<string, PropertyInfo>(StringComparer.Ordinal);
@@ -142,10 +168,12 @@ namespace SilksongMobileAPI
         private static bool _pharloomsGloryBatchRunning;
         private static bool _lightingHooksInstalled;
 
+        /// <summary>Caches reflection fields and methods for an AndroidSceneAssetRepacker type.</summary>
         private static void RegisterRepackerTypeMembers(Type rt)
         {
             if (rt == null) return;
             const BindingFlags SFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            // 1. Cross Slash zone assets & clips
             try
             {
                 foreach (var f in rt.GetFields(SFlags))
@@ -202,9 +230,11 @@ namespace SilksongMobileAPI
 
         private static bool _startExtractHookInstalled;
 
+        /// <summary>Resolves all loaded AndroidSceneAssetRepacker instances and their template-cache members once.</summary>
         public static void EnsureRepackerMembersResolved()
         {
             if (_repackerResolved && _repackerType != null) return;
+            // 2. Phantom Dive animators, sprites, materials & audio
             try
             {
                 const BindingFlags SFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -219,6 +249,7 @@ namespace SilksongMobileAPI
                         {
                             _repackerType = ahType;
                             _repackerResolved = true;
+            // 3. Brutal Smash handmaiden explosion prefab
                             try
                             {
                                 var hgField = _repackerType.GetField("_harmonyGuardsInstalled", SFlags);
@@ -277,10 +308,12 @@ namespace SilksongMobileAPI
 
         private static bool _audioProtectionHookInstalled;
 
+        /// <summary>Installs the AudioManager.ApplyMusicCue guard so background scene extraction cannot clobber active music.</summary>
         public static void EnsureAudioProtectionHookInstalled()
         {
             if (_audioProtectionHookInstalled) return;
             _audioProtectionHookInstalled = true;
+            // 4. Air Spin feedback prefabs
             try
             {
                 var amType = typeof(AudioManager);
@@ -298,6 +331,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Blocks music cue changes triggered while an additive scene asset extraction is in progress.</summary>
         public static bool AudioManager_ApplyMusicCue_Prefix(AudioManager __instance, MusicCue musicCue)
         {
             if (IsExtractingPharloomsGloryScene)
@@ -308,6 +342,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Returns true if any registered AndroidSceneAssetRepacker is currently extracting assets.</summary>
         public static bool IsAnyRepackerBusy()
         {
             if (IsExtractingPharloomsGloryScene) return true;
@@ -315,14 +350,17 @@ namespace SilksongMobileAPI
             {
                 try { return _fastGetIsExtracting(); } catch (System.Exception __apiEx_6) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L240", __apiEx_6); }
             }
+                // Background additive scene extraction must NEVER touch AudioManager music cues!
             return false;
         }
 
+        /// <summary>Updates the extracting flag across all registered AndroidSceneAssetRepacker instances.</summary>
         private static void SetAllRepackersExtracting(bool isExtracting, string sceneName)
         {
             string sc = isExtracting ? (sceneName ?? string.Empty) : string.Empty;
             IsExtractingPharloomsGloryScene = isExtracting;
             CurrentExtractingPharloomsGloryScene = sc;
+            // 5. Cocoon audio & rune sprites
             try
             {
                 EnsureRepackerMembersResolved();
@@ -346,10 +384,12 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_11) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L270", __apiEx_11); }
         }
 
+        /// <summary>Stores an extracted prefab/template GameObject into every registered repacker's cache.</summary>
         private static void StoreTemplateInAllRepackers(string cacheKey, GameObject cloned)
         {
             if (string.IsNullOrEmpty(cacheKey) || cloned == null) return;
             _bridgeFallbackTemplates[cacheKey] = cloned;
+            // 6. Silk Bullet audio
             try
             {
                 for (int i = 0; i < _allExtractedTemplatesFields.Count; i++)
@@ -374,11 +414,13 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Redirects a repacker StartExtract call into IRIS's coalesced extraction queue.</summary>
         public static void AndroidSceneAssetRepacker_StartExtract_Redirect(string sceneName, string objPath, Action<GameObject> onComplete)
         {
             AndroidSceneAssetRepacker_StartExtract_Prefix(sceneName, objPath, onComplete);
         }
 
+        /// <summary>Harmony prefix intercepting AndroidSceneAssetRepacker.StartExtract to coalesce additive scene loads.</summary>
         public static bool AndroidSceneAssetRepacker_StartExtract_Prefix(string __0, string __1, Action<GameObject> __2)
         {
             string sceneName = __0;
@@ -387,6 +429,7 @@ namespace SilksongMobileAPI
             if (string.IsNullOrEmpty(sceneName) || string.IsNullOrEmpty(objPath))
             {
                 try { onComplete?.Invoke(null); } catch (System.Exception __apiEx_14) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L313", __apiEx_14); }
+                        // Cloned Hang_02 SurfaceWaterRegion has null dripperPrefab; skip Awake so it never throws NRE mid-AddClonedObjects!
                 return false;
             }
 
@@ -439,10 +482,12 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Coroutine draining queued additive scene extractions sequentially while protecting active audio and memory.</summary>
         private static IEnumerator CoRunCoalescedSceneExtractions()
         {
             // Yield 2 frames so all FromSceneAsset requests during mod Awake/Start coalesce into 1 pass per scene
             yield return null;
+            // Yield 2 frames so all FromSceneAsset requests during mod Awake/Start coalesce into 1 pass per scene
             yield return null;
             yield return RunPreloaderPharloomsGloryBatchExtract();
             _coalescedBatchCoroutineActive = false;
@@ -473,9 +518,11 @@ namespace SilksongMobileAPI
         private static readonly List<object> _permanentPinnedHandles = new List<object>();
         private static readonly List<UnityEngine.Object> _permanentPinnedObjects = new List<UnityEngine.Object>();
 
+        /// <summary>Pins a UnityEngine.Object in memory so Resources.UnloadUnusedAssets cannot evict extracted mod templates.</summary>
         private static void PinAsset(UnityEngine.Object obj)
         {
             if (obj == null) return;
+            // 7. Lace Downstab Burst clip
             try
             {
                 obj.hideFlags |= HideFlags.DontUnloadUnusedAsset;
@@ -492,9 +539,11 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_18) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L416", __apiEx_18); }
         }
 
+        /// <summary>Recursively pins all meshes, materials, sprites, and clips referenced by an extracted GameObject hierarchy.</summary>
         private static void PinAllAssetsOnHierarchy(GameObject root)
         {
             if (root == null) return;
+            // 8. Prewarm Weaver voices, dash audio, ripple distortion, and embedded hornet sprites
             try
             {
                 // Only pin GPU/RAM assets (Materials, Shaders, Textures, Meshes, Sprites).
@@ -548,9 +597,11 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_19) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L472", __apiEx_19); }
         }
 
+        /// <summary>Registers a pinned Addressables/template handle across all active repacker caches.</summary>
         private static void StorePinnedHandleInAllRepackers(string pinKey, object handleObj)
         {
             if (string.IsNullOrEmpty(pinKey) || handleObj == null) return;
+                // Also initialize audioSource and start LoadAudioClipCoroutine with the verified jumpscare.ogg path
             try
             {
                 if (!_permanentPinnedHandles.Contains(handleObj))
@@ -565,12 +616,14 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_20) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L489", __apiEx_20); }
         }
 
+        /// <summary>Checks whether the current scene is safe to run additive batch asset extraction.</summary>
         private static bool IsSafeSceneForBatchExtraction(string sceneName)
         {
             if (string.IsNullOrEmpty(sceneName)) return false;
             return string.Equals(sceneName, "Menu_Title", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>Suppresses Pharloom's Glory scene-loaded callbacks during background extraction or non-target scenes.</summary>
         public static bool ShouldSkipPharloomsGlorySceneLoaded(Scene scene, LoadSceneMode mode)
         {
             // NOTE: Silksong loads gameplay rooms (Bellway_08, Coral_03, Coral_32, etc.) with LoadSceneMode.Additive!
@@ -594,6 +647,7 @@ namespace SilksongMobileAPI
                 // Check if sn is an additive sub-scene (e.g. Coral_35_secret, Coral_19_base, Coral_42_top, *_boss*)
                 // while a Coral main scene is currently loaded:
                 bool anyCoralMainLoaded = false;
+                // If instantiated during an additive scene load while activeScene is still the previous room, move to the newest loaded gameplay scene
                 int scCount = SceneManager.sceneCount;
                 for (int i = 0; i < scCount; i++)
                 {
@@ -631,9 +685,11 @@ namespace SilksongMobileAPI
         private static FieldInfo _weaverReadyClipField;
         private static FieldInfo _weaverTowerClipField;
 
+        /// <summary>Lazily resolves AssetHelper's Android runtime bridge type and members via reflection.</summary>
         private static void EnsureAndroidRuntimeBridgeResolved()
         {
             if (_androidRuntimeBridgeType != null) return;
+                // Prewarm slash skin art textures/sprites for primary attacks.
             try
             {
                 const BindingFlags SFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -655,10 +711,12 @@ namespace SilksongMobileAPI
 
         private static readonly HashSet<string> _weaverMissingBundleCache = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Loads and caches the Weaver Crest all-out AssetBundle from disk on Android.</summary>
         public static AssetBundle WeaverGetAllOutBundle(string bundleRelativePath, bool logIfMissing)
         {
             if (string.IsNullOrEmpty(bundleRelativePath)) return null;
             if (_weaverMissingBundleCache.Contains(bundleRelativePath)) return null;
+                // Unmute music mixer if needed
             try
             {
                 EnsureAndroidRuntimeBridgeResolved();
@@ -741,9 +799,11 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Attempts to load a named asset from the cached Weaver Crest AssetBundle.</summary>
         public static UnityEngine.Object WeaverTryLoadAllOutAsset(AssetBundle bundle, string assetPath)
         {
             if (bundle == null || string.IsNullOrEmpty(assetPath)) return null;
+                // Clean up or fix any lingering BossRush banner across scene transitions
             try
             {
                 if (bundle.isStreamedSceneAssetBundle) return null;
@@ -776,8 +836,10 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Ensures Weaver Crest cross-slash tk2d animation clips are loaded and bound before combat.</summary>
         public static void EnsureWeaverCrossSlashClipsReady()
         {
+                    // Disable Fake Death and Stun Control FSMs on both bosses so staggered deaths do not desync the duo fight.
             try
             {
                 const BindingFlags SFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -813,6 +875,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_28) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L738", __apiEx_28); }
         }
 
+        /// <summary>Constructs a UnityEngine.GradientColorKey for IL2CPP/HybridCLR-safe gradient creation.</summary>
         public static GradientColorKey CreateGradientColorKey(Color color, float time)
         {
             GradientColorKey k = default;
@@ -821,6 +884,7 @@ namespace SilksongMobileAPI
             return k;
         }
 
+        /// <summary>Constructs a UnityEngine.GradientAlphaKey for IL2CPP/HybridCLR-safe gradient creation.</summary>
         public static GradientAlphaKey CreateGradientAlphaKey(float alpha, float time)
         {
             GradientAlphaKey k = default;
@@ -829,9 +893,11 @@ namespace SilksongMobileAPI
             return k;
         }
 
+        /// <summary>Checks whether any Weaver Crest custom skill FSM state is currently active on Hornet.</summary>
         public static bool WeaverIsAnySkillActive(HeroController hero)
         {
             if (hero == null) return false;
+                    // Disable specific scene/death-ending FSM actions in Widow's Death Stagger states so the custom duo death handler takes over.
             try
             {
                 if (_weaverCombatTypeCache == null)
@@ -870,6 +936,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Matches a Bonemaster AssetBundle filename against expected platform/variant naming.</summary>
         public static bool BonemasterBundleFileNameMatches(string actualFileName, string expectedFileName)
         {
             if (string.Equals(actualFileName, expectedFileName, StringComparison.OrdinalIgnoreCase))
@@ -913,11 +980,15 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Boss names considered fixed/anchored so WeaverCrest abilities do not displace them.</summary>
         private static readonly string[] _bonemasterFixedBossNames = new string[]
         {
             "Bell Eater", "Bell Centipede", "Giant Centipede", "Flower Queen", "Nyleth", "Bonemaster", "Bone Master", "Bone Hunter"
         };
 
+        /// <summary>
+        /// Returns true if <paramref name="name"/> matches any anchored boss in <see cref="_bonemasterFixedBossNames"/>.
+        /// </summary>
         public static bool WeaverIsFixedEnemyName(string name)
         {
             if (string.IsNullOrEmpty(name)) return false;
@@ -929,6 +1000,10 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Resets <paramref name="boss"/> rotation and negative Y-scale inversion, zeroes <paramref name="body"/>
+        /// angular rotation, and restores default gravity (<c>2f</c>) if gravity was disabled.
+        /// </summary>
         public static void BonemasterResetOrientationAndGravity(GameObject boss, Rigidbody2D body)
         {
             if (boss != null)
@@ -950,19 +1025,31 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Compatibility shim returning a constant positive sign (<c>1f</c>) regardless of input.
+        /// </summary>
         public static float BonemasterSafePositiveSign(float val) => 1f;
 
+        /// <summary>Cached resolved <see cref="Sprite"/> instances keyed by name for Bonemaster lookups.</summary>
         private static readonly Dictionary<string, UnityEngine.Sprite> _bmSpriteCache = new Dictionary<string, UnityEngine.Sprite>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Cached procedurally synthesized bone-spike sprites keyed by requested <c>ant_trap*</c> sprite name.</summary>
         private static readonly Dictionary<string, UnityEngine.Sprite> _proceduralAntTrapSprites = new Dictionary<string, UnityEngine.Sprite>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Scene name recorded when sprite indexing last ran.</summary>
         private static string _bmSpriteIndexedScene = "";
+        /// <summary>Shared default bone-spike fallback sprite (<c>ant_trap_large_spikes0004</c>).</summary>
         private static UnityEngine.Sprite _fallbackBoneSpikeSprite;
 
+        /// <summary>
+        /// Procedurally synthesizes and caches a three-prong bone-spike <see cref="Sprite"/> when an <c>ant_trap*</c>
+        /// asset is missing from loaded bundles, scaling protrusion height from the trailing frame digit and <c>antic</c> suffix.
+        /// </summary>
         private static UnityEngine.Sprite GetOrCreateProceduralAntTrapSprite(string spriteName = null)
         {
             string key = string.IsNullOrEmpty(spriteName) ? "ant_trap_large_spikes0004" : spriteName;
             if (_proceduralAntTrapSprites.TryGetValue(key, out var existing) && existing != null)
                 return existing;
 
+            // Ensure BossRush.Plugin.Instance.enabled is true so BossRushRun.Tick() and Watchdog() always run
             try
             {
                 bool isAntic = key.IndexOf("antic", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -976,6 +1063,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Synthesize a 160px wide texture (96px tall for anticipation frames, 224px for full spikes).
                 int w = 160, h = isAntic ? 96 : 224;
                 var tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
                 var pixels = new Color32[w * h];
@@ -1043,6 +1131,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Returns (and lazily generates) the default procedural <c>ant_trap_large_spikes0004</c> fallback sprite.
+        /// </summary>
         private static UnityEngine.Sprite GetOrCreateFallbackBoneSpikeSprite()
         {
             if (_fallbackBoneSpikeSprite != null) return _fallbackBoneSpikeSprite;
@@ -1050,39 +1141,67 @@ namespace SilksongMobileAPI
             return _fallbackBoneSpikeSprite;
         }
 
+        /// <summary>
+        /// Helper to initialize a <see cref="GradientAlphaKey"/> by <c>ref</c> for HybridCLR struct-ctor compatibility.
+        /// </summary>
         public static void InitGradientAlphaKey(ref UnityEngine.GradientAlphaKey k, float alpha, float time)
         {
             k.alpha = alpha;
             k.time = time;
         }
 
+        /// <summary>
+        /// Helper to initialize a <see cref="GradientColorKey"/> by <c>ref</c> for HybridCLR struct-ctor compatibility.
+        /// </summary>
         public static void InitGradientColorKey(ref UnityEngine.GradientColorKey k, UnityEngine.Color color, float time)
         {
             k.color = color;
             k.time = time;
         }
 
+        /// <summary>True once <see cref="PrewarmBonemasterGlobalCaches"/> has populated global asset snapshots.</summary>
         private static bool _bmGlobalCachesPrewarmed;
+        /// <summary>Negative cache of sprite names missing from the active scene set.</summary>
         private static readonly HashSet<string> _bmMissingSprites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Cached resolved <see cref="Material"/> instances keyed by material name.</summary>
         private static readonly Dictionary<string, Material> _bmMaterialCache = new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Negative cache of material names not found.</summary>
         private static readonly HashSet<string> _bmMissingMaterials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Cached <see cref="tk2dSpriteAnimation"/> libraries keyed by library name.</summary>
         private static readonly Dictionary<string, tk2dSpriteAnimation> _bmLibraryCache = new Dictionary<string, tk2dSpriteAnimation>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Negative cache of <see cref="tk2dSpriteAnimation"/> library names that could not be located.</summary>
         private static readonly HashSet<string> _bmMissingLibraries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Cached cutout sprites keyed by <c>&lt;sheet&gt;/&lt;spriteId&gt;/&lt;region&gt;</c>.</summary>
         private static readonly Dictionary<string, Sprite> _bmCutoutCache = new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Loaded non-scene <see cref="AssetBundle"/>s currently indexed for fallback lookups.</summary>
         private static readonly List<AssetBundle> _bmOpenedBundles = new List<AssetBundle>();
+        /// <summary>Set of <see cref="AssetBundle"/> instances already scanned into <see cref="_bmBundleAssetPathIndex"/>.</summary>
         private static readonly HashSet<AssetBundle> _bmIndexedBundles = new HashSet<AssetBundle>();
+        /// <summary>Maps short asset filenames (without extension) to matching <c>(AssetBundle, assetPath)</c> pairs.</summary>
         private static readonly Dictionary<string, List<KeyValuePair<AssetBundle, string>>> _bmBundleAssetPathIndex =
             new Dictionary<string, List<KeyValuePair<AssetBundle, string>>>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Borrow asset names that previously failed resolution, preventing repeated synchronous lookups.</summary>
         private static readonly HashSet<string> _bmFailedWants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Pinned Addressables bundle handles kept alive across scenes for Bonemaster and Third Acolyte.</summary>
         private static readonly List<AsyncOperationHandle> _pinnedBonemasterBundleHandles = new List<AsyncOperationHandle>();
+        /// <summary>Scene names whose Addressables dependency bundles have already been pinned.</summary>
         private static readonly HashSet<string> _heldSceneDepNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Cached snapshot of all resident <see cref="Material"/>s.</summary>
         private static Material[] _bmCachedMaterialsArray;
+        /// <summary>Cached snapshot of all resident <see cref="EnemyDeathEffectsProfile"/>s.</summary>
         private static EnemyDeathEffectsProfile[] _bmCachedDeathProfilesArray;
+        /// <summary>Cached snapshot of all resident <see cref="tk2dSpriteAnimation"/> libraries.</summary>
         private static tk2dSpriteAnimation[] _bmCachedLibrariesArray;
+        /// <summary>Cached snapshot of all resident <see cref="Sprite"/>s.</summary>
         private static Sprite[] _bmCachedSpritesArray;
+        /// <summary>Cached snapshot of all resident <see cref="AudioClip"/>s.</summary>
         private static AudioClip[] _bmCachedAudioClipsArray;
+        /// <summary>Shared fallback particle <see cref="Material"/> returned when a requested particle material is missing.</summary>
         private static Material _fallbackParticleMat;
 
+        /// <summary>
+        /// Clears per-combat prop collider and turn-state tracking while keeping prewarmed asset caches intact across scenes.
+        /// </summary>
         public static void ResetBonemasterRuntimeCaches()
         {
             // Keep all preloaded sprite, sound, material, library, cutout, and pool caches intact across scene transitions!
@@ -1090,9 +1209,14 @@ namespace SilksongMobileAPI
             try { _bonemasterSpritePropColliderSet.Clear(); _bmSpritePropTurnStates.Clear(); } catch (System.Exception __apiEx_31) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L950", __apiEx_31); }
         }
 
+        /// <summary>
+        /// Indexes all asset paths in non-streamed <paramref name="b"/> into <see cref="_bmBundleAssetPathIndex"/>
+        /// once per bundle, eagerly precaching any <see cref="UnityEngine.U2D.SpriteAtlas"/> or <c>ant_trap</c> sub-sprites.
+        /// </summary>
         private static void IndexAssetBundlePaths(AssetBundle b)
         {
             if (b == null) return;
+            // Ensure all FSMActivators in the arena have enabled their FSMs without double-starting ActivateStaggered
             try
             {
                 if (b.isStreamedSceneAssetBundle || !_bmIndexedBundles.Add(b)) return;
@@ -1131,8 +1255,10 @@ namespace SilksongMobileAPI
                         list.Add(new KeyValuePair<AssetBundle, string>(b, assetPath));
                 }
 
+                // Eagerly unpack SpriteAtlases and ant_trap sub-sprites so sprite lookups avoid mid-combat loads.
                 if (hasAntTrapOrAtlas)
                 {
+            // Clear the persistent completion flag before Hang_04 initialization checks it.
                     try
                     {
                         var atlases = b.LoadAllAssets<UnityEngine.U2D.SpriteAtlas>();
@@ -1150,8 +1276,10 @@ namespace SilksongMobileAPI
                             }
                         }
                     }
+            // Continue with any locations already gathered if a resource locator throws.
                     catch { }
 
+                // Final direct fallback if Talk Finish did not start a transition (never double-fires if IsInSceneTransition is true)
                     try
                     {
                         for (int i = 0; i < names.Length; i++)
@@ -1175,6 +1303,7 @@ namespace SilksongMobileAPI
                             }
                         }
                     }
+                    // Skip individual broken want entries so remaining assets still resolve.
                     catch { }
                 }
             }
@@ -1184,6 +1313,11 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Looks up <paramref name="wantName"/> of type <paramref name="wantKind"/> in <see cref="_bmBundleAssetPathIndex"/>,
+        /// filters candidate asset paths by extension, loads matching sub-assets or main assets from the owning bundle,
+        /// and updates the appropriate runtime cache.
+        /// </summary>
         private static UnityEngine.Object TryLoadFromIndexedBundles(string wantName, Type wantKind, string wantBundle = null)
         {
             if (string.IsNullOrEmpty(wantName)) return null;
@@ -1206,6 +1340,7 @@ namespace SilksongMobileAPI
                     string path = entries[i].Value;
                     if (bundle == null || string.IsNullOrEmpty(path)) continue;
 
+                    // Pre-filter paths by extension to avoid loading mismatched asset types.
                     if (wantKind == typeof(AudioClip))
                     {
                         if (!path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) &&
@@ -1221,6 +1356,7 @@ namespace SilksongMobileAPI
                             continue;
                     }
 
+                // Clean up Team Cherry placeholder Yoshi sprite on Silksong's unused Shadow Recharge / shadowRingPrefab (keeps dark particles + sound!)
                     try
                     {
                         UnityEngine.Object loaded = null;
@@ -1281,12 +1417,14 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Fallback scan of opened bundles when looking up SpriteAtlas or ant_trap assets by atlas contents.
             if (wantKind == typeof(UnityEngine.U2D.SpriteAtlas) || wantName.IndexOf("ant_trap", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 for (int i = _bmOpenedBundles.Count - 1; i >= 0; i--)
                 {
                     var b = _bmOpenedBundles[i];
                     if (b == null) continue;
+                // Fix #2: Grimm Boss/Control stalls at 'HP Scale' [1->Set 1..5->Set 5] (confirmed in 2026-11-20_08-04-16/LogOutput.log).
                     try
                     {
                         var atlases = b.LoadAllAssets<UnityEngine.U2D.SpriteAtlas>();
@@ -1319,6 +1457,11 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Indexes all currently loaded asset bundles and caches resident <see cref="UnityEngine.U2D.SpriteAtlas"/>es,
+        /// <see cref="Sprite"/>s, <see cref="AudioClip"/>s, <see cref="Material"/>s, <see cref="tk2dSpriteAnimation"/>
+        /// libraries, and <see cref="EnemyDeathEffectsProfile"/>s in memory.
+        /// </summary>
         public static void PrewarmBonemasterGlobalCaches(bool forceRefreshArrays = false)
         {
             if (_bmGlobalCachesPrewarmed && !forceRefreshArrays) return;
@@ -1335,6 +1478,7 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // Fall back to the original path if Addressables or StreamingAssets path resolution fails.
             catch { }
 
             try
@@ -1357,6 +1501,7 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // Ignore dictionary aliasing failures if mod AssetManager layout differs.
             catch { }
 
             try
@@ -1379,6 +1524,7 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // Ignore reflection/destroyed-reference issues on scene transitions.
             catch { }
 
             try
@@ -1397,6 +1543,7 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // Ignore transient FSM or Unity object errors during state transition guards.
             catch { }
 
             try
@@ -1422,6 +1569,7 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // Ignore reflection or destroyed-object errors if Primed Sentinel unloads mid-frame.
             catch { }
 
             try
@@ -1440,6 +1588,7 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // Ignore cleanup errors if the boss GameObject is already being destroyed.
             catch { }
 
             try
@@ -1450,39 +1599,50 @@ namespace SilksongMobileAPI
                     _bmCachedDeathProfilesArray = profiles;
                 }
             }
+                    // Skip malformed image tiles without aborting remaining frames.
             catch { }
         }
 
+        /// <summary>Returns the cached array of resident <see cref="Material"/>s, prewarming caches if needed.</summary>
         public static Material[] BonemasterGetCachedMaterialsArray()
         {
             if (_bmCachedMaterialsArray == null) PrewarmBonemasterGlobalCaches();
             return _bmCachedMaterialsArray ?? Array.Empty<Material>();
         }
 
+        /// <summary>Returns the cached array of resident <see cref="EnemyDeathEffectsProfile"/>s, prewarming caches if needed.</summary>
         public static EnemyDeathEffectsProfile[] BonemasterGetCachedDeathProfilesArray()
         {
             if (_bmCachedDeathProfilesArray == null) PrewarmBonemasterGlobalCaches();
             return _bmCachedDeathProfilesArray ?? Array.Empty<EnemyDeathEffectsProfile>();
         }
 
+        /// <summary>Returns the cached array of resident <see cref="tk2dSpriteAnimation"/> libraries, prewarming caches if needed.</summary>
         public static tk2dSpriteAnimation[] BonemasterGetCachedLibrariesArray()
         {
             if (_bmCachedLibrariesArray == null) PrewarmBonemasterGlobalCaches();
             return _bmCachedLibrariesArray ?? Array.Empty<tk2dSpriteAnimation>();
         }
 
+        /// <summary>Returns the cached array of resident <see cref="Sprite"/>s, prewarming caches if needed.</summary>
         public static Sprite[] BonemasterGetCachedSpritesArray()
         {
             if (_bmCachedSpritesArray == null) PrewarmBonemasterGlobalCaches();
             return _bmCachedSpritesArray ?? Array.Empty<Sprite>();
         }
 
+        /// <summary>Returns the cached array of resident <see cref="AudioClip"/>s, prewarming caches if needed.</summary>
         public static AudioClip[] BonemasterGetCachedAudioClipsArray()
         {
             if (_bmCachedAudioClipsArray == null) PrewarmBonemasterGlobalCaches();
             return _bmCachedAudioClipsArray ?? Array.Empty<AudioClip>();
         }
 
+        /// <summary>
+        /// Resolves a <see cref="tk2dSpriteAnimation"/> library by <paramref name="name"/> from cache, the active
+        /// <see cref="HeroController"/> (for <c>"Knight"</c>), <c>Bonemaster</c> child hierarchies, indexed asset
+        /// bundles, or prewarmed global libraries.
+        /// </summary>
         public static tk2dSpriteAnimation BonemasterLibraryGet(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
@@ -1501,6 +1661,7 @@ namespace SilksongMobileAPI
                         return heroAnim.Library;
                     }
                 }
+                // Ignore audio setup errors so visual overlay frames still work.
                 catch { }
             }
 
@@ -1523,6 +1684,7 @@ namespace SilksongMobileAPI
                         }
                     }
                 }
+            // Ignore component inspection errors during hierarchy cleanup.
                 catch { }
             }
 
@@ -1556,11 +1718,18 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Active scene handle at last material scan.</summary>
         private static int _bmMaterialScanSceneHandle = int.MinValue;
+        /// <summary>Scene count at last material scan.</summary>
         private static int _bmMaterialScanSceneCount = -1;
+        /// <summary>Textureless additive sprite fallback material used for <c>Sprites-Screen</c>/<c>Sprites-Additive</c> misses.</summary>
         private static Material _fallbackSpriteAdditiveMat;
+        /// <summary>Tracks <c>&lt;requested&gt;|&lt;source&gt;</c> diagnostic log keys so each lookup source logs at most once.</summary>
         private static readonly HashSet<string> _bmLoggedMaterialLookups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Logs a one-time diagnostic summary for each unique material name and resolution source pair.
+        /// </summary>
         private static void LogBonemasterMaterialOnce(string requested, Material resolved, string source)
         {
             if (string.IsNullOrEmpty(requested)) return;
@@ -1573,9 +1742,14 @@ namespace SilksongMobileAPI
                 string texName = (resolved != null && (UnityEngine.Object)resolved != null && resolved.HasProperty("_MainTex") && resolved.mainTexture != null) ? resolved.mainTexture.name : "null";
                 SilksongMobileAPIPlugin.LogDiagnosticInfo($"[BonemasterFindMaterial] '{requested}' -> mat='{matName}', shader='{shName}', tex='{texName}', src={source}");
             }
+            // Return false on destroyed Unity references or reflection errors.
             catch { }
         }
 
+        /// <summary>
+        /// Resolves a <see cref="Material"/> for Bonemaster/BossKit from cache, prewarmed globals, indexed bundles,
+        /// or per-scene resident scans, returning safe mobile additive/particle fallback materials when missing.
+        /// </summary>
         public static Material BonemasterFindMaterial(string name)
         {
             if (string.IsNullOrEmpty(name)) name = "Particle_WhiteOrb";
@@ -1635,6 +1809,7 @@ namespace SilksongMobileAPI
                         }
                     }
                 }
+                // Ignore reflection/FSM lookup failures on scene teardown or missing mod types.
                 catch { }
 
                 if (_bmMaterialCache.TryGetValue(name, out cached) && cached != null && (UnityEngine.Object)cached != null)
@@ -1672,6 +1847,7 @@ namespace SilksongMobileAPI
                                 };
                             }
                         }
+                // Ignore transient scene root enumeration issues while objects spawn.
                         catch { }
                     }
                     if (_fallbackSpriteAdditiveMat != null && (UnityEngine.Object)_fallbackSpriteAdditiveMat != null)
@@ -1701,12 +1877,17 @@ namespace SilksongMobileAPI
                     return _fallbackParticleMat;
                 }
             }
+            // Ignore transient PlayerData access issues prior to scene activation.
             catch { }
 
             LogBonemasterMaterialOnce(name, null, "missNull");
             return null;
         }
 
+        /// <summary>
+        /// Extracts and caches a rectangular <see cref="Sprite"/> cutout from a <see cref="tk2dSpriteCollectionData"/>
+        /// definition's UV bounds and sheet texture, estimating pixels-per-unit from <c>def.texelSize.x</c>.
+        /// </summary>
         public static Sprite BonemasterCutoutMake(tk2dSpriteCollectionData sheet, int spriteId, Rect region, object keep, out string why)
         {
             why = "";
@@ -1738,6 +1919,7 @@ namespace SilksongMobileAPI
                     return null;
                 }
 
+                // Compute UV bounding box of the tk2d quad and map to pixel rect on the atlas texture.
                 float uMin = float.MaxValue, uMax = float.MinValue;
                 float vMin = float.MaxValue, vMax = float.MinValue;
                 for (int i = 0; i < def.uvs.Length; i++)
@@ -1768,9 +1950,16 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Active scene handle recorded during the last <c>Resources.FindObjectsOfTypeAll&lt;Sprite&gt;</c> scan.</summary>
         private static int _bmSpriteScanSceneHandle = int.MinValue;
+        /// <summary>Loaded scene count recorded during the last <c>Resources.FindObjectsOfTypeAll&lt;Sprite&gt;</c> scan.</summary>
         private static int _bmSpriteScanSceneCount = -1;
 
+        /// <summary>
+        /// Resolves a named <see cref="Sprite"/> for Bonemaster/BossKit from <see cref="_bmSpriteCache"/>,
+        /// live scene resources (rescanned once per scene change), indexed bundles, Addressables, the <c>ant_traps</c>
+        /// <see cref="UnityEngine.U2D.SpriteAtlas"/>, or procedural fallback sprites for missing <c>ant_trap*</c> assets.
+        /// </summary>
         public static UnityEngine.Sprite BonemasterPicturesFind(string name, out string why)
         {
             why = "";
@@ -1781,6 +1970,8 @@ namespace SilksongMobileAPI
                 return cachedSprite;
             }
 
+            // Refresh live scene materials once per (activeScene.handle, sceneCount) change on cache miss
+            // so additive boss scenes (e.g. Hang_04 + Hang_04_boss) surface their materials cleanly.
             int activeHandle = UnityEngine.SceneManagement.SceneManager.GetActiveScene().handle;
             int sceneCount = UnityEngine.SceneManagement.SceneManager.sceneCount;
             if (_bmSpriteScanSceneHandle != activeHandle || _bmSpriteScanSceneCount != sceneCount)
@@ -1834,6 +2025,7 @@ namespace SilksongMobileAPI
                 return bundleSprite;
             }
 
+            // Special handling for ant_trap* sprites packed inside the ant_traps SpriteAtlas or generated procedurally.
             if (name.StartsWith("ant_trap", StringComparison.OrdinalIgnoreCase))
             {
                 var trapAtlas = (TryLoadFromIndexedBundles("ant_traps", typeof(UnityEngine.U2D.SpriteAtlas))
@@ -1867,9 +2059,14 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Cache of bottom-cropped sprites keyed by <c>instanceId:cut:fade</c>.</summary>
         private static readonly Dictionary<string, Sprite> _bmCroppedSpriteCache =
             new Dictionary<string, Sprite>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Creates and caches a copy of <paramref name="from"/> with the bottom <paramref name="cut"/> fraction
+        /// trimmed off its texture rect while preserving at least 2px height and adjusting normalized pivot.
+        /// </summary>
         public static Sprite BonemasterDrawingCropBottom(Sprite from, float cut, float fade)
         {
             if (from == null || from.texture == null) return from;
@@ -1904,12 +2101,20 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Cached pool prefab GameObjects resolved by prefab name.</summary>
         private static readonly Dictionary<string, GameObject> _bmPoolCache =
             new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Negative cache of pool prefab names missing in the current scene.</summary>
         private static readonly HashSet<string> _bmMissingPoolNames =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Active scene name at which <see cref="_bmMissingPoolNames"/> was last cleared.</summary>
         private static string _bmPoolCacheScene = "";
 
+        /// <summary>
+        /// Looks up a pooled prefab <see cref="GameObject"/> by <paramref name="name"/> across
+        /// <see cref="_bmPoolCache"/>, harvested pool prefabs, active <see cref="PersonalObjectPool"/> managers,
+        /// and indexed asset bundles.
+        /// </summary>
         public static GameObject BonemasterPoolFind(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
@@ -1925,6 +2130,7 @@ namespace SilksongMobileAPI
                 return harvested;
             }
 
+            // Reset negative pool lookup cache whenever the active scene changes.
             string activeScene = SceneManager.GetActiveScene().name ?? "";
             if (_bmPoolCacheScene != activeScene)
             {
@@ -1968,12 +2174,19 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Cached <see cref="AudioClip"/> instances keyed by clip name for Bonemaster sound lookups.</summary>
         private static readonly Dictionary<string, AudioClip> _bmSoundCache =
             new Dictionary<string, AudioClip>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Set of sound names that failed memory lookup.</summary>
         private static readonly HashSet<string> _bmMissingSounds =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Scene name tracking when sound caches were last indexed.</summary>
         private static string _bmSoundIndexedScene = "";
 
+        /// <summary>
+        /// Resolves an <see cref="AudioClip"/> from <see cref="_bmSoundCache"/>, prewarmed global caches, or indexed
+        /// bundles, returning and caching a silent fallback clip if missing so combat never re-queries missing clips.
+        /// </summary>
         public static AudioClip BonemasterSoundInMemory(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
@@ -2007,7 +2220,11 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Shared silent 64-sample <see cref="AudioClip"/> reused when requested audio cues are unavailable.</summary>
         private static AudioClip _sharedSilentClip;
+        /// <summary>
+        /// Lazily creates and returns a 64-sample, 22050Hz mono silent <see cref="AudioClip"/> marked <c>HideAndDontSave</c>.
+        /// </summary>
         private static AudioClip GetOrCreateSilentFallbackClip(string name)
         {
             try
@@ -2026,6 +2243,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Fast coroutine replacement for <c>Borrow.Open</c>: indexes all loaded non-scene bundles and appends
+        /// any matching loaded bundle to <c>BossKit.World.Borrow.opened</c> and <c>ThirdAcolyte.World.Borrow.opened</c>.
+        /// </summary>
         public static IEnumerator BonemasterBorrowOpenFast(string bundle)
         {
             if (!string.IsNullOrEmpty(bundle))
@@ -2061,6 +2282,9 @@ namespace SilksongMobileAPI
             yield break;
         }
 
+        /// <summary>
+        /// Returns an immediately completing empty <see cref="IEnumerator"/> used as a no-op coroutine stub.
+        /// </summary>
         public static IEnumerator EmptyCoroutine()
         {
             yield break;
@@ -2070,11 +2294,13 @@ namespace SilksongMobileAPI
         // Bonemaster / BossKit ValueTuple Neutralization Bridges (v2.9.0)
         // =========================================================================
         private static readonly Dictionary<string, string> _bonemasterWords = new Dictionary<string, string>(StringComparer.Ordinal);
+        /// <summary>Registers a localized string override for <paramref name="sheet"/> and <paramref name="key"/>.</summary>
         public static void BonemasterWordsSet(string sheet, string key, string text)
         {
             if (string.IsNullOrEmpty(key)) return;
             _bonemasterWords[(sheet ?? "") + ":" + key] = text;
         }
+        /// <summary>Outputs the overridden localization text if registered for <paramref name="sheetTitle"/> and <paramref name="key"/>.</summary>
         public static void BonemasterWordsGet(string key, string sheetTitle, ref string result)
         {
             if (_bonemasterWords.Count == 0 || string.IsNullOrEmpty(key)) return;
@@ -2083,6 +2309,7 @@ namespace SilksongMobileAPI
                 result = val;
             }
         }
+        /// <summary>Sets <paramref name="result"/> to true if an override exists for <paramref name="sheetTitle"/> and <paramref name="key"/>.</summary>
         public static void BonemasterWordsHas(string key, string sheetTitle, ref bool result)
         {
             if (result || _bonemasterWords.Count == 0 || string.IsNullOrEmpty(key)) return;
@@ -2092,12 +2319,15 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Registered FSM builder callbacks keyed by <c>"&lt;objectName&gt;:&lt;fsmName&gt;"</c>.</summary>
         private static readonly Dictionary<string, Action<PlayMakerFSM>> _bonemasterBuilders = new Dictionary<string, Action<PlayMakerFSM>>(StringComparer.Ordinal);
+        /// <summary>Registers an FSM builder delegate for a target GameObject name and FSM name.</summary>
         public static void BonemasterMachinesOn(string objectName, string fsmName, Action<PlayMakerFSM> build)
         {
             if (string.IsNullOrEmpty(objectName) || string.IsNullOrEmpty(fsmName) || build == null) return;
             _bonemasterBuilders[objectName + ":" + fsmName] = build;
         }
+        /// <summary>Invokes any matching registered FSM builder and calls <c>BossKit.Fight.Rig.Relink</c> when the FSM starts.</summary>
         public static void BonemasterMachinesOnFsmStart(PlayMakerFSM instance)
         {
             if (_bonemasterBuilders.Count == 0 || instance == null) return;
@@ -2120,13 +2350,17 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Registered <c>HealthManager</c> hit callbacks keyed by GameObject name.</summary>
         private static readonly Dictionary<string, Action<HealthManager, HitInstance>> _bonemasterHits = new Dictionary<string, Action<HealthManager, HitInstance>>(StringComparer.Ordinal);
+        /// <summary>Tracks object names whose <c>OnHit</c> callback already logged an exception to prevent log spam.</summary>
         private static readonly HashSet<string> _bonemasterHitFailed = new HashSet<string>(StringComparer.Ordinal);
+        /// <summary>Registers a hit callback for enemies/bosses matching <paramref name="objectName"/>.</summary>
         public static void BonemasterMachinesOnHit(string objectName, Action<HealthManager, HitInstance> onHit)
         {
             if (string.IsNullOrEmpty(objectName) || onHit == null) return;
             _bonemasterHits[objectName] = onHit;
         }
+        /// <summary>Dispatches any registered hit callback matching <paramref name="instance"/>'s GameObject name.</summary>
         public static void BonemasterMachinesOnHitPrefix(HealthManager instance, HitInstance hitInstance)
         {
             if (_bonemasterHits.Count == 0 || instance == null) return;
@@ -2147,12 +2381,15 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Registered boss title triples <c>[super, main, sub]</c> keyed by title key prefix.</summary>
         private static readonly Dictionary<string, string[]> _bonemasterTitles = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        /// <summary>Stores super/main/sub title strings for a given Bonemaster title <paramref name="key"/>.</summary>
         public static void BonemasterTitleSet(string key, string super, string main, string sub)
         {
             if (string.IsNullOrEmpty(key)) return;
             _bonemasterTitles[key] = new string[] { super ?? "", main ?? "", sub ?? "" };
         }
+        /// <summary>Resolves <c>_SUPER</c>, <c>_MAIN</c>, or <c>_SUB</c> localized boss title text into <paramref name="result"/>.</summary>
         public static void BonemasterTitleGet(string key, ref string result)
         {
             if (_bonemasterTitles.Count == 0 || string.IsNullOrEmpty(key)) return;
@@ -2168,6 +2405,7 @@ namespace SilksongMobileAPI
                 }
             }
         }
+        /// <summary>Invokes <c>BossKit.Fight.Title.Show(key, false)</c> via reflection to display a big boss title.</summary>
         public static bool BonemasterTitleShowBig(string key)
         {
             try
@@ -2187,7 +2425,12 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Cache of cloned <see cref="CameraShakeProfile"/> instances with custom durations.</summary>
         private static readonly Dictionary<string, CameraShakeProfile> _bonemasterShortenedShakes = new Dictionary<string, CameraShakeProfile>(StringComparer.Ordinal);
+        /// <summary>
+        /// Looks up a <see cref="GlobalSettings.Camera"/> shake profile by <paramref name="name"/>, clones it,
+        /// sets its <c>duration</c> field to <paramref name="seconds"/>, and caches the shortened profile.
+        /// </summary>
         public static CameraShakeProfile BonemasterShakeShortened(string name, float seconds)
         {
             if (string.IsNullOrEmpty(name)) return null;
@@ -2220,15 +2463,25 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Cache of assets successfully loaded synchronously via Addressables.</summary>
         private static readonly Dictionary<string, UnityEngine.Object> _addressableAssetCache = new Dictionary<string, UnityEngine.Object>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Negative cache of asset names that failed Addressables resolution.</summary>
         private static readonly HashSet<string> _failedAddressableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Maps short asset names (filename without extension) to up to 6 full Addressables catalog keys.</summary>
         private static Dictionary<string, List<string>> _addressableKeysByShortName;
 
+        /// <summary>
+        /// Unity 6 compatibility shim translating <c>DownloadedTextureParams</c> into <see cref="UnityEngine.Networking.UnityWebRequestTexture.GetTexture(string, bool)"/>.
+        /// </summary>
         public static UnityEngine.Networking.UnityWebRequest GetTextureWithParams(string uri, UnityEngine.Networking.DownloadedTextureParams parameters)
         {
             return UnityEngine.Networking.UnityWebRequestTexture.GetTexture(uri, !parameters.readable);
         }
 
+        /// <summary>
+        /// Builds <see cref="_addressableKeysByShortName"/> from all registered Addressables <see cref="IResourceLocator"/>
+        /// keys so short asset names can be mapped to full Addressables paths in O(1).
+        /// </summary>
         private static void EnsureAddressableShortNameIndex()
         {
             if (_addressableKeysByShortName != null && _addressableKeysByShortName.Count > 100) return;
@@ -2262,6 +2515,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_37) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L1292", __apiEx_37); }
         }
 
+        /// <summary>
+        /// Resolves an asset of <paramref name="kind"/> synchronously via Addressables by checking indexed short-name
+        /// keys and common extension suffixes, validating key registration first via <see cref="IsAddressableKeyRegistered"/>.
+        /// </summary>
         public static UnityEngine.Object ResolveAddressableAsset(string name, Type kind)
         {
             if (string.IsNullOrEmpty(name)) return null;
@@ -2274,6 +2531,7 @@ namespace SilksongMobileAPI
                 return null;
             }
 
+            // Build candidate Addressables keys from the short-name index plus direct asset extension suffixes.
             EnsureAddressableShortNameIndex();
             var candidateKeys = new List<string>(16);
             string cleanName = Path.GetFileNameWithoutExtension(name.Replace('\\', '/'));
@@ -2382,6 +2640,9 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Checks whether <paramref name="key"/> resolves in at least one Addressables <see cref="IResourceLocator"/>.
+        /// </summary>
         private static bool IsAddressableKeyRegistered(string key)
         {
             if (string.IsNullOrEmpty(key)) return false;
@@ -2402,7 +2663,13 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Reentrancy guard for <see cref="RegisterBonemasterSpearPrefab"/>.</summary>
         private static bool _inRegisterSpearPrefab;
+        /// <summary>
+        /// Registers <c>Hunter_Queen_ground_spear_set</c> (and alias <c>Sickle Shot</c>) into Bonemaster's pool cache,
+        /// strips <c>CameraControlAnimationEvents</c> components, fulfills matching <c>BossKit.World.Borrow.wants</c>
+        /// and <c>BossKit.Core.Pool.found</c> entries, and pre-allocates a size-10 <see cref="ObjectPool"/>.
+        /// </summary>
         public static void RegisterBonemasterSpearPrefab(GameObject spearPrefab)
         {
             if (spearPrefab == null || _inRegisterSpearPrefab) return;
@@ -2489,6 +2756,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Cached reflection <see cref="FieldInfo"/> handles for <c>BossKit.World.Borrow.Want</c> /
+        /// <c>ThirdAcolyte.World.Borrow.Want</c> structs/classes.
+        /// </summary>
         private sealed class BorrowWantFields
         {
             public FieldInfo Name;
@@ -2499,8 +2770,12 @@ namespace SilksongMobileAPI
             public FieldInfo Also;
         }
 
+        /// <summary>Cache mapping concrete <c>Borrow.Want</c> CLR types to their reflected field descriptors.</summary>
         private static readonly Dictionary<Type, BorrowWantFields> _borrowWantFieldsByType = new Dictionary<Type, BorrowWantFields>();
 
+        /// <summary>
+        /// Retrieves or lazily builds a <see cref="BorrowWantFields"/> descriptor for <paramref name="wt"/>.
+        /// </summary>
         private static BorrowWantFields GetBorrowWantFields(Type wt)
         {
             if (wt == null) return null;
@@ -2523,6 +2798,11 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Resolves a mod <c>Borrow.Want</c> object against O(1) asset/sound/pool caches, indexed asset bundles,
+        /// and Addressables without synchronously scanning all loaded bundles; falls back to in-memory or silent
+        /// <see cref="AudioClip"/> synthesis for missing sound cues.
+        /// </summary>
         public static UnityEngine.Object BonemasterBorrowFindLoaded(object wantObj)
         {
             if (wantObj == null) return null;
@@ -2557,6 +2837,7 @@ namespace SilksongMobileAPI
                     return cachedGo;
                 }
 
+                // Short-circuit previously failed lookups to avoid repeated Addressables queries.
                 if (_bmFailedWants.Contains(wantName))
                 {
                     triedField?.SetValue(wantObj, true);
@@ -2603,6 +2884,10 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Extracts all packed sprites from <paramref name="atlas"/> and indexes them into <see cref="_bmSpriteCache"/>
+        /// under their cleaned name, cloned name, and <c>ant_traps/</c>-prefixed key.
+        /// </summary>
         private static void PrecacheAtlasSprites(UnityEngine.U2D.SpriteAtlas atlas)
         {
             if (atlas == null) return;
@@ -2629,6 +2914,11 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_49) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L1660", __apiEx_49); }
         }
 
+        /// <summary>
+        /// Matches a requested PC/BossKit bundle identifier against Android Addressables catalog keys,
+        /// handling both direct substring matches and known asset-to-bundle mappings (e.g. <c>ant_trap</c>,
+        /// <c>areacrawl</c>, <c>areacoral</c>, <c>areashellwood</c>, <c>areabone</c>, <c>shared</c>).
+        /// </summary>
         public static int BonemasterCatalogKeyIndexOf(string catalogKey, string requestedBundle, StringComparison comparison)
         {
             if (string.IsNullOrEmpty(catalogKey) || string.IsNullOrEmpty(requestedBundle))
@@ -2674,6 +2964,10 @@ namespace SilksongMobileAPI
             return -1;
         }
 
+        /// <summary>
+        /// Installs runtime hooks on <c>CustomSceneManager.AdjustSaturation</c>, <c>SurfaceWaterRegion.Awake</c>,
+        /// and <see cref="SceneManager.activeSceneChanged"/> once for Pharloom's Glory lighting, water, and scene-change handling.
+        /// </summary>
         private static void EnsurePharloomsGloryLightingHooksInstalled()
         {
             if (_lightingHooksInstalled) return;
@@ -2707,10 +3001,16 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Cached <c>SurfaceWaterRegion.dripperPrefab</c> field used to guard null-prefab <c>Awake</c> calls.</summary>
         private static FieldInfo _swrDripperPrefabField;
+        /// <summary>Weak table mapping replacement/original <see cref="Sprite"/> instances to their raw Pharloom's Glory sprite key.</summary>
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Sprite, string> _pgOrigSpriteNameBySprite = new System.Runtime.CompilerServices.ConditionalWeakTable<Sprite, string>();
+        /// <summary>Maps <see cref="SpriteRenderer"/> instance IDs to the original sprite key recorded prior to replacement.</summary>
         private static readonly Dictionary<int, string> _pgOrigSpriteNameByRendererId = new Dictionary<int, string>(512);
 
+        /// <summary>
+        /// Prefix for <c>SurfaceWaterRegion.Awake</c> that aborts execution if <c>dripperPrefab</c> is null on cloned water objects.
+        /// </summary>
         public static bool SurfaceWaterRegion_Awake_SafePrefix(object __instance)
         {
             if (__instance == null) return false;
@@ -2732,6 +3032,10 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>
+        /// Decodes raw RIFF/WAVE bytes (8-bit unsigned PCM, 16-bit signed PCM, or 32-bit IEEE float PCM) into a
+        /// non-streaming Unity <see cref="AudioClip"/>.
+        /// </summary>
         public static AudioClip TryParseWavBytesToAudioClip(byte[] wavBytes, string clipName)
         {
             if (wavBytes == null || wavBytes.Length < 44) return null;
@@ -2742,6 +3046,7 @@ namespace SilksongMobileAPI
                 int bitsPerSample = BitConverter.ToInt16(wavBytes, 34);
                 if (channels <= 0) channels = 1;
                 if (sampleRate <= 0) sampleRate = 44100;
+                // Walk RIFF sub-chunks starting past the 12-byte RIFF/WAVE header to locate the "data" chunk.
                 int pos = 12;
                 int dataOffset = -1;
                 int dataSize = 0;
@@ -2807,8 +3112,13 @@ namespace SilksongMobileAPI
             catch { return null; }
         }
 
+        /// <summary>Scene currently undergoing <c>PharloomsGlory</c> scene modification.</summary>
         private static Scene _currentPharloomsGloryModifyingScene;
 
+        /// <summary>
+        /// Returns the scene currently being modified by Pharloom's Glory when valid and loaded,
+        /// falling back to <see cref="SceneManager.GetActiveScene"/>.
+        /// </summary>
         public static Scene PharloomsGloryGetActiveScene()
         {
             try
@@ -2820,6 +3130,11 @@ namespace SilksongMobileAPI
             return SceneManager.GetActiveScene();
         }
 
+        /// <summary>
+        /// Pre-modification hook for <c>PharloomsGlory</c>: sets the active modifying scene, syncs extracted templates,
+        /// destroys leftover <c>currentlyAddedGameObjects</c>, and disables <c>WindCameraRegion</c> scripts on
+        /// <c>Camera Wind Region</c> objects in the target scene.
+        /// </summary>
         public static void PharloomsGloryBeforeSceneModify(Scene scene)
         {
             try
@@ -2830,6 +3145,7 @@ namespace SilksongMobileAPI
 
                 if (_pharloomsGloryAssembly != null)
                 {
+                    // Deactivate SceneModifier and destroy any GameObjects it spawned into the previous Coral scene.
                     var smType = _pharloomsGloryAssembly.GetType("PharloomsGlory.Modifiers.SceneModifier", false);
                     var smInst = smType?.GetField("instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
                     if (smInst != null)
@@ -2847,6 +3163,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Disable Camera Wind Region coroutines/components that conflict with Coral scene modification.
                 if (scene.isLoaded)
                 {
                     var roots = scene.GetRootGameObjects();
@@ -2872,6 +3189,11 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_52) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L1902", __apiEx_52); }
         }
 
+        /// <summary>
+        /// Post-modification hook for <c>PharloomsGlory</c>: activates all objects in
+        /// <c>SceneModifier.currentlyAddedGameObjects</c>, moves unparented root objects into <paramref name="scene"/>,
+        /// and clears <see cref="_currentPharloomsGloryModifyingScene"/>.
+        /// </summary>
         public static void PharloomsGloryAfterSceneModify(Scene scene)
         {
             try
@@ -2907,6 +3229,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Legacy helper that populates <see cref="_pgOrigSpriteNameByRendererId"/> and
+        /// <see cref="_pgOrigSpriteNameBySprite"/> for every <see cref="SpriteRenderer"/> in <paramref name="scene"/>.
+        /// </summary>
         private static void UnusedLegacyPharloomsGloryCache(Scene scene)
         {
             try
@@ -2949,6 +3275,9 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_55) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L1979", __apiEx_55); }
         }
 
+        /// <summary>
+        /// Captures the original Pharloom's Glory sprite identifier for <paramref name="sr"/> prior to sprite replacement.
+        /// </summary>
         public static void PharloomsGloryRecordRendererBeforeReplace(SpriteRenderer sr)
         {
             if (sr == null || sr.sprite == null) return;
@@ -2965,6 +3294,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_56) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L1995", __apiEx_56); }
         }
 
+        /// <summary>
+        /// Associates the previously recorded original sprite key onto <paramref name="sr"/>'s replacement sprite
+        /// so subsequent sprite lookups continue to resolve against the original area/rect key.
+        /// </summary>
         public static void PharloomsGloryRecordRendererAfterReplace(SpriteRenderer sr)
         {
             if (sr == null || sr.sprite == null) return;
@@ -2983,6 +3316,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_57) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2013", __apiEx_57); }
         }
 
+        /// <summary>
+        /// Builds Pharloom's Glory's <c>&lt;Area&gt;-sprite-x&lt;X&gt;y&lt;Y&gt;w&lt;W&gt;h&lt;H&gt;</c> sprite lookup key
+        /// from the sprite's texture name and <see cref="Sprite.textureRect"/>.
+        /// </summary>
         private static string ComputePharloomsGloryRawSpriteName(Sprite sprite)
         {
             if (sprite == null || sprite.texture == null) return "";
@@ -3017,6 +3354,9 @@ namespace SilksongMobileAPI
             return $"{areaName}-sprite-x{Mathf.RoundToInt(r.x)}y{Mathf.RoundToInt(r.y)}w{Mathf.RoundToInt(r.width)}h{Mathf.RoundToInt(r.height)}";
         }
 
+        /// <summary>
+        /// Returns the cached or computed Pharloom's Glory sprite key for <paramref name="sprite"/>.
+        /// </summary>
         public static string PharloomsGloryGetSpriteName(Sprite sprite)
         {
             if (sprite == null) return "";
@@ -3042,6 +3382,10 @@ namespace SilksongMobileAPI
             return "";
         }
 
+        /// <summary>
+        /// Returns true if <paramref name="scName"/> denotes an additive sub-scene layer (<c>_boss</c>, <c>_base</c>,
+        /// <c>_secret</c>, <c>_top</c>, <c>_mid</c>, <c>_left</c>, <c>_join</c>, or <c>_arrow</c>).
+        /// </summary>
         public static bool IsAdditiveCoralSubSceneName(string scName)
         {
             if (string.IsNullOrEmpty(scName)) return false;
@@ -3055,6 +3399,10 @@ namespace SilksongMobileAPI
                    scName.IndexOf("_arrow", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>
+        /// Returns true if <paramref name="scName"/> is a Coral-region primary scene (excluding additive sub-scenes),
+        /// checking known prefixes/names and Pharloom's Glory's <c>SceneModifier.CORAL_SCENES</c>.
+        /// </summary>
         public static bool IsCurrentSceneInCoral(string scName)
         {
             if (string.IsNullOrEmpty(scName)) return false;
@@ -3082,6 +3430,10 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Determines whether <paramref name="scName"/> belongs to Sands of Karak (matching <c>Coral_25..28</c>,
+        /// <c>Coral_Tower_01</c>, or <c>GameManager.sm.mapZone</c> equal to <c>5</c> or <c>41</c>).
+        /// </summary>
         public static bool IsSandsOfKarakScene(string scName)
         {
             if (string.IsNullOrEmpty(scName)) return false;
@@ -3095,6 +3447,7 @@ namespace SilksongMobileAPI
             }
             try
             {
+                // Flush GameManager scene entry completion if a transition got stuck before FinishedEnteringScene.
                 var gm = GameManager.instance;
                 var csm = gm != null ? gm.sm : null;
                 if (csm != null && ((int)csm.mapZone == 5 || (int)csm.mapZone == 41)) // RED_CORAL_GORGE=5, CORAL_CAVERNS=41
@@ -3106,6 +3459,10 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Maps vanilla music clip keys in <c>AudioModifier.overriddenFileNames</c> to the track choices configured in
+        /// <c>PharloomsGlory.Managers.ConfigurationManager</c> (<c>BlastedStepsMusic</c> and <c>SandsOfKarakMusic</c>).
+        /// </summary>
         public static void SyncPharloomsGloryAudioAliases()
         {
             if (_pharloomsGloryAssembly == null) return;
@@ -3115,6 +3472,7 @@ namespace SilksongMobileAPI
                 var amInst = amType?.GetField("instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
                 if (amInst == null) return;
 
+                // Read per-zone music configuration (0 = vanilla, 1 = Coral Steps alt, 2 = Coral Ruins).
                 var cfgType = _pharloomsGloryAssembly.GetType("PharloomsGlory.Managers.ConfigurationManager", false);
                 var cfgInst = cfgType?.GetField("instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
 
@@ -3162,14 +3520,25 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_61) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2192", __apiEx_61); }
         }
 
+        /// <summary>Dedicated persistent <see cref="AudioSource"/> used for Pharloom's Glory Coral main music track.</summary>
         private static AudioSource _pgMusicSource;
+        /// <summary>Dedicated persistent <see cref="AudioSource"/> used for Pharloom's Glory Coral sub/layer music track.</summary>
         private static AudioSource _pgSubSource;
+        /// <summary>Last Coral main clip applied to avoid restarting playback unnecessarily.</summary>
         private static AudioClip _lastAppliedPgMainClip;
+        /// <summary>Last Coral sub clip applied to avoid restarting playback unnecessarily.</summary>
         private static AudioClip _lastAppliedPgSubClip;
+        /// <summary>Last scene name where Pharloom's Glory custom Coral music was applied.</summary>
         private static string _lastAppliedPgScene;
+        /// <summary>Tracks whether <see cref="EnsurePharloomsGloryAudioReloaded"/> has already verified custom clip loading.</summary>
         private static bool _pharloomsGloryAudioReloaded;
+        /// <summary>Tracks whether <c>Bone Hunter</c> has already been cloned onto <c>BossKit.World.Shelf</c>.</summary>
         private static bool _bonemasterShelfPreloaded;
 
+        /// <summary>
+        /// Creates a persistent <c>SilksongMobileAPI_PG_AudioPool</c> GameObject holding dedicated main and sub
+        /// <see cref="AudioSource"/>s routed into <see cref="AudioManager"/>'s music mixer groups.
+        /// </summary>
         public static void EnsurePharloomsGloryDedicatedAudioSources()
         {
             if (_pgMusicSource != null) return;
@@ -3190,6 +3559,7 @@ namespace SilksongMobileAPI
                 _pgSubSource.spatialBlend = 0f;
                 _pgSubSource.volume = 1f;
 
+                // Patch the active MusicCue's main (0) and sub (2) channel clips in place.
                 var audioMgr = AudioManager.Instance;
                 if (audioMgr != null)
                 {
@@ -3203,6 +3573,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_62) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2233", __apiEx_62); }
         }
 
+        /// <summary>
+        /// Ensures Pharloom's Glory's <c>AudioModifier</c> has populated its <c>overriddenFileNames</c> and
+        /// <c>updatedClips</c> dictionaries by invoking <c>LoadOverridesFromConfig</c> and <c>LoadAudioClips</c> if empty.
+        /// </summary>
         public static void EnsurePharloomsGloryAudioReloaded()
         {
             if (_pharloomsGloryAudioReloaded || _pharloomsGloryAssembly == null) return;
@@ -3232,10 +3606,17 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_63) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2262", __apiEx_63); }
         }
 
+        /// <summary>
+        /// Coroutine that preloads the <c>Bone Hunter</c> template onto <c>BossKit.World.Shelf</c> (either during startup
+        /// preloading with <paramref name="forcePreload"/> or upon entering <c>Ant_Queen</c>/<c>Memory_Ant_Queen</c>),
+        /// optionally preloads all BossKit borrow wants, forces mobile-friendly Bonemaster settings, and guarantees that
+        /// <c>Bonemaster Corpse</c>, <c>Bonemaster Entry</c>, and <c>Bonemaster Message</c> exist in <c>Ant_Queen</c>.
+        /// </summary>
         public static IEnumerator CoEnsureBonemasterShelfPreloaded(bool forcePreload = false)
         {
             if (forcePreload && _bonemasterShelfPreloaded) yield break;
 
+            // Give Bonemaster's own Corpse.Lay(scene) coroutine 2 frames to run first in Ant_Queen, then verify corpse & entry exist
             if (!forcePreload)
             {
                 // Safety check: wait until gameplay is active and player is inside Ant_Queen
@@ -3286,6 +3667,7 @@ namespace SilksongMobileAPI
                 catch (System.Exception __apiEx_64) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2315", __apiEx_64); }
             }
 
+            // Locate the Shelf.wants entry for "Bone Hunter" so its Got reference can be populated.
             var wantsField = shelfType.GetField("wants", BindingFlags.Static | BindingFlags.NonPublic);
             var wantsList = wantsField?.GetValue(null) as IList;
             if (!isHunterReady && wantsList == null) yield break;
@@ -3330,6 +3712,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Load the candidate scene additively while suppressing repacker resets.
                 SetAllRepackersExtracting(true, bareBmScene);
                 AsyncOperationHandle<SceneInstance> handle = default;
                 bool startedBm = false;
@@ -3349,6 +3732,7 @@ namespace SilksongMobileAPI
                 while (!handle.IsDone && bmWait++ < 600)
                 {
                     SetAllRepackersExtracting(true, bareBmScene);
+            // Give scene transition and ResidentRoom.Stage a moment to complete
                     yield return null;
                 }
                 if (!handle.IsValid() || handle.Status != AsyncOperationStatus.Succeeded)
@@ -3358,14 +3742,17 @@ namespace SilksongMobileAPI
                 }
 
                 Scene loadedScene = handle.Result.Scene;
+            // Unload ONLY the temporary scene hierarchy via SceneManager (NEVER release the Addressables handle, so Widow's bundles/materials/tk2d sprites stay resident!)
                 if (loadedScene.IsValid() && loadedScene.isLoaded)
                 {
+                    // Pin scene handle across repackers and clone "Bone Hunter" onto the inactive shelf root.
                     StorePinnedHandleInAllRepackers(bareBmScene.ToLowerInvariant() + "_sceneHandle", handle);
                     GameObject foundHunter = null;
                     var roots = loadedScene.GetRootGameObjects();
                     foreach (var root in roots)
                     {
                         if (root == null) continue;
+                    // Identify boss/enemy textures (HealthManager hierarchies) so bosses stay crisp (<=1024px RGBA32) while arena/hub/bg sprites compress to <=512px RGBA4444
                         var hms = root.GetComponentsInChildren<HealthManager>(true);
                         foreach (var hm in hms)
                         {
@@ -3399,6 +3786,7 @@ namespace SilksongMobileAPI
                             gotField.SetValue(wantedItem, clone);
                         }
                         _bonemasterShelfPreloaded = true;
+            // 4. Refresh global caches now that all bundles are open in memory
                         PrewarmBonemasterGlobalCaches(forceRefreshArrays: true);
                         SilksongMobileAPIPlugin.LogDiagnosticInfo($"[AssetHelperBridge] Successfully cloned 'Bone Hunter' from {sceneKey} onto Bonemaster Shelf!");
                     }
@@ -3419,6 +3807,7 @@ namespace SilksongMobileAPI
                     try { borrowingField.SetValue(null, null); } catch (System.Exception __apiEx_68) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2430", __apiEx_68); }
                 }
 
+                // Unload temporary scene hierarchy while keeping Addressables bundle handles pinned.
                 AsyncOperation unloadBmOp = null;
                 try
                 {
@@ -3490,6 +3879,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_70) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2470", __apiEx_70); }
         }
 
+        /// <summary>
+        /// Forces <c>Bonemaster.Settings</c> compatibility options (<c>AlwaysHis = true</c>, <c>Abandoned = true</c>,
+        /// <c>Sharp = false</c>, and <c>Shade = "Stock"</c>) so Bonemaster remains accessible and performant on mobile.
+        /// </summary>
         public static void EnsureBonemasterAlwaysHisEnabled()
         {
             try
@@ -3539,6 +3932,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_71) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2519", __apiEx_71); }
         }
 
+        /// <summary>
+        /// Resolves Addressables dependencies for <c>Scenes/&lt;bareSceneName&gt;</c> once per scene name, loads and pins
+        /// their <see cref="IAssetBundleResource"/> handles, and indexes opened asset bundles for fast path lookup.
+        /// </summary>
         public static IEnumerator CoHoldSceneDependencyBundles(string bareSceneName)
         {
             if (string.IsNullOrEmpty(bareSceneName) || !_heldSceneDepNames.Add(bareSceneName))
@@ -3554,6 +3951,7 @@ namespace SilksongMobileAPI
             catch { }
             if (!startedFind) yield break;
 
+                    // Bound wait frames to avoid hanging if Unity delays scene teardown.
             int w = 0;
             while (!find.IsDone && w++ < 300)
                 yield return null;
@@ -3589,7 +3987,15 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Guards against running <see cref="CoOpenAndPreloadAllBossKitBorrowWants"/> more than once.</summary>
         private static bool _bonemasterBorrowPreloaded;
+        /// <summary>
+        /// Startup preloader coroutine for <c>Bonemaster</c>/<c>BossKit</c>: pins scene dependency bundles for
+        /// <c>Ant_04</c> and <c>Memory_Ant_Queen</c>, batch-opens all bundles from <c>BossKit.World.Borrow.wants</c> and
+        /// core bundle lists, warms global caches, resolves every borrow entry (registering spear prefabs and creating
+        /// silent audio fallbacks where missing), prewarms key <c>tk2dSpriteAnimation</c> libraries, and warms the
+        /// <c>Bonemaster.Boss.Bones.Spear</c> <see cref="Animator"/> blueprint.
+        /// </summary>
         public static IEnumerator CoOpenAndPreloadAllBossKitBorrowWants(Assembly bmAsm)
         {
             if (_bonemasterBorrowPreloaded || bmAsm == null) yield break;
@@ -3741,6 +4147,7 @@ namespace SilksongMobileAPI
 
                     if (openHandle.IsValid() && openHandle.Status == AsyncOperationStatus.Succeeded && openHandle.Result != null)
                     {
+                        // Pin the handle and index non-scene bundles for fast path lookup.
                         _pinnedBonemasterBundleHandles.Add(openHandle);
                         foreach (var item in openHandle.Result)
                         {
@@ -3801,6 +4208,7 @@ namespace SilksongMobileAPI
                         }
                         if (res != null)
                         {
+                            // Prevent Unity from unloading preloaded borrow assets during scene switches.
                             try { res.hideFlags |= (HideFlags)0x20; } catch { }
                             gF?.SetValue(w, res);
                             resolvedWants++;
@@ -3873,8 +4281,14 @@ namespace SilksongMobileAPI
             SilksongMobileAPIPlugin.LogDiagnosticInfo($"[AssetHelperBridge] Preloaded {resolvedWants}/{totalWants} BossKit Borrow wants & {_bmBundleAssetPathIndex.Count} bundle asset keys at loading screen.");
         }
 
+        /// <summary>Guards against concurrent executions of <see cref="CoEnsureThirdAcolyteShelfPreloaded"/>.</summary>
         private static bool _thirdAcolyteShelfPreloading;
 
+        /// <summary>
+        /// Preloads <c>Song Reed Grand</c> from candidate scenes (<c>Hang_07</c>, <c>Song_25</c>) onto
+        /// <c>ThirdAcolyte.World.Shelf</c>, holds room dependency bundles open, unloads temporary extraction scenes,
+        /// and chains <see cref="CoOpenAndPreloadAllThirdAcolyteBorrowWants"/>.
+        /// </summary>
         public static IEnumerator CoEnsureThirdAcolyteShelfPreloaded()
         {
             if (SilksongMobileAPIPlugin.CfgEnableThirdAcolyteBridge != null && !SilksongMobileAPIPlugin.CfgEnableThirdAcolyteBridge.Value)
@@ -4015,6 +4429,9 @@ namespace SilksongMobileAPI
                                             if (shelfRoot == null)
                                             {
                                                 var go = new GameObject("ThirdAcolyte Shelf");
+                    // CRITICAL: Deactivate synchronously (so cloned templates like AeternalEverwatcher's sandTelegraph have 'damager' inactive),
+                    // but do NOT detach transform.parent synchronously! Detaching synchronously mutates parent.childCount mid-method and
+                    // shifts sibling indices in PaleAutomaton.<SpawnSongKnight>d__34.MoveNext (GetChild(0), GetChild(1), GetChild(2)).
                                                 go.SetActive(false);
                                                 UnityEngine.Object.DontDestroyOnLoad(go);
                                                 shelfRoot = go.transform;
@@ -4027,6 +4444,8 @@ namespace SilksongMobileAPI
                                             PinAllAssetsOnHierarchy(foundReed);
                                             var clone = UnityEngine.Object.Instantiate(foundReed, shelfRoot);
                                             clone.name = "Song Reed Grand";
+                        // Match BossKit.World.Shelf.Take (rva=0x71d8): keep clone.activeSelf == true while parented under
+                        // inactive ShelfRoot ("Bonemaster Shelf") so Body.Spawn -> Shelf.Copy spawns an active boss!
                                             clone.SetActive(true);
                                             RestoreTemplateComponentsEnabled(clone);
                                             PinAllAssetsOnHierarchy(clone);
@@ -4079,6 +4498,11 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Coroutine that locates and loads Android Addressables bundles for all <c>ThirdAcolyte.World.Borrow.wants</c>
+        /// entries (plus shared hero/areasong bundles), pins their handles, indexes asset paths, warms global caches,
+        /// and resolves each borrow request via <see cref="BonemasterBorrowFindLoaded"/>.
+        /// </summary>
         private static IEnumerator CoOpenAndPreloadAllThirdAcolyteBorrowWants(Assembly taAsm)
         {
             if (taAsm == null) yield break;
@@ -4090,6 +4514,7 @@ namespace SilksongMobileAPI
             var wantsList = borrowType.GetField("wants", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as System.Collections.IList;
             var openedList = borrowType.GetField("opened", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as IList<UnityEngine.AssetBundle>;
 
+            // Always include shared hero, effect, and areasong bundles alongside explicit Borrow.wants bundle names.
             var requestedBundles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
                 "herodynamic_assets_all",
@@ -4116,6 +4541,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Collect matching IAssetBundleResource locations across all Addressables locators.
             var toOpenLocs = new List<IResourceLocation>();
             try
             {
@@ -4176,7 +4602,9 @@ namespace SilksongMobileAPI
 
             PrewarmBonemasterGlobalCaches(forceRefreshArrays: true);
 
+            // Resolve every Borrow want item against the newly opened bundles and mark Tried = true.
             int totalWants = wantsList != null ? wantsList.Count : 0;
+            // 5. Resolve and populate every Want in Borrow.wants at the loading screen
             int resolvedWants = 0;
             if (wantsList != null)
             {
@@ -4204,6 +4632,12 @@ namespace SilksongMobileAPI
             SilksongMobileAPIPlugin.LogDiagnosticInfo($"[ThirdAcolyteBridge] Preloaded {resolvedWants}/{totalWants} ThirdAcolyte Borrow wants & {toOpenLocs.Count} Android bundle(s).");
         }
 
+        /// <summary>
+        /// Ensures the <c>Bonemaster</c> encounter is properly staged and active upon entering <c>Memory_Ant_Queen</c>:
+        /// forces shelf preloading if needed, triggers <c>BossKit.World.ResidentRoom.Stage</c> as a fallback, activates
+        /// the arena wave and Bonemaster GameObject, disables vanilla <c>Hunter Queen Boss</c>, runs <c>Brain.Build</c>
+        /// if states are missing, and strips incompatible PC components.
+        /// </summary>
         private static IEnumerator CoEnsureBonemasterArenaActive()
         {
             ResetBonemasterRuntimeCaches();
@@ -4394,13 +4828,19 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Guards against running <see cref="CoWarmupWeaverCrestAbilities"/> more than once per session.</summary>
         private static bool _weaverAbilitiesWarmedUp;
 
+        /// <summary>
+        /// Coroutine that incrementally prewarms <c>WeaverCrestMod</c> combat abilities, prefabs, clips, audio,
+        /// ripple distortion, HUD mask frames, and imported Hornet sprite frames across frames to avoid in-combat hitches.
+        /// </summary>
         public static IEnumerator CoWarmupWeaverCrestAbilities()
         {
             if (_weaverAbilitiesWarmedUp) yield break;
             _weaverAbilitiesWarmedUp = true;
 
+            // Locate WeaverCrestMod.WeaverCombat from any loaded WeaverCrest assembly.
             Type wcType = null;
             foreach (var a in SilksongMobileAPI.HarmonyBridge.GetCachedLoadedAssemblies())
             {
@@ -4557,6 +4997,10 @@ namespace SilksongMobileAPI
             SilksongMobileAPIPlugin.LogDiagnosticInfo("[AssetHelperBridge] Weaver Crest ability warmup finished — all bundles & assets resident in memory!");
         }
 
+        /// <summary>
+        /// Translates desktop/PC bundle paths into Android Addressables paths (<c>&lt;RuntimePath&gt;/Android/&lt;name&gt;.bundle</c>
+        /// or <c>StreamingAssets/aa/Android/&lt;name&gt;.bundle</c>), preserving <c>scenes_scenes_scenes/</c> prefixes.
+        /// </summary>
         public static string ResolveAndroidBundlePath(string path)
         {
             if (string.IsNullOrEmpty(path)) return path;
@@ -4588,11 +5032,16 @@ namespace SilksongMobileAPI
             return path;
         }
 
+        /// <summary>
+        /// Safely loads an <see cref="AssetBundle"/> from <paramref name="path"/>, returning an already-loaded bundle
+        /// if one with the same short name is resident, or resolving Android bundle locations via <see cref="ResolveAndroidBundlePath"/>.
+        /// </summary>
         public static AssetBundle LoadAssetBundleFromFileSafe(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;
             try
             {
+                // Reuse already-loaded bundles to avoid Unity's duplicate-bundle-name load error.
                 string shortName = Path.GetFileNameWithoutExtension(path);
                 foreach (var loaded in AssetBundle.GetAllLoadedAssetBundles())
                 {
@@ -4609,6 +5058,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Safely initiates <see cref="AssetBundle.LoadFromFileAsync"/> using the Android-resolved path from <see cref="ResolveAndroidBundlePath"/>.
+        /// </summary>
         public static AssetBundleCreateRequest LoadAssetBundleFromFileAsyncSafe(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;
@@ -4624,11 +5076,19 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// No-op replacement for Awakened GMS's manual synchronous bundle loader on Android.
+        /// </summary>
         public static IEnumerator AwakenedGmsManuallyLoadBundlesSafe()
         {
             yield break;
         }
 
+        /// <summary>
+        /// Safe Android initializer for Awakened GMS's asset manager: gathers target <c>_assetNames</c> from resident
+        /// objects and loaded non-scene bundles, adds them via <c>TryAdd&lt;UnityEngine.Object&gt;</c>, aliases
+        /// <c>Silk_Title_Image_EN</c>, and ensures <c>silk_boss_move_1..4</c> clips are populated to prevent lookup errors.
+        /// </summary>
         public static IEnumerator AwakenedGmsInitializeSafe(Type assetManagerType)
         {
             if (assetManagerType == null) yield break;
@@ -4655,6 +5115,7 @@ namespace SilksongMobileAPI
 
             try
             {
+                // Search already-loaded GameObjects and non-scene AssetBundles for requested asset names.
                 string[] wantNames = assetManagerType.GetField("_assetNames", SFlags)?.GetValue(null) as string[]
                                   ?? new string[] { "Audio Player Actor Simple" };
 
@@ -4709,6 +5170,7 @@ namespace SilksongMobileAPI
 
             try
             {
+                // Populate missing localized title texture and triple-dash move audio aliases in Assets dictionary.
                 var assetsField = assetManagerType.GetField("Assets", SFlags);
                 if (assetsField?.GetValue(null) is IDictionary topDict)
                 {
@@ -4774,6 +5236,9 @@ namespace SilksongMobileAPI
             yield break;
         }
 
+        /// <summary>
+        /// Null-safe helper to assign <see cref="AudioSource.volume"/> without throwing on destroyed sources.
+        /// </summary>
         public static void SetAudioSourceVolumeSafe(AudioSource source, float volume)
         {
             if (source == null) return;
@@ -4784,6 +5249,9 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>
+        /// Safely clears Awakened GMS's <c>_manuallyLoadedBundles</c> list without forcibly unloading shared Android bundles.
+        /// </summary>
         public static void AwakenedGmsUnloadManualBundlesSafe(Type assetManagerType)
         {
             if (assetManagerType == null) return;
@@ -4796,8 +5264,13 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Instance IDs of special-death bosses whose zero-HP <c>SendDeathEvent</c> has already been dispatched.</summary>
         private static readonly HashSet<int> _notifiedSpecialDeathBossIds = new HashSet<int>();
 
+        /// <summary>
+        /// Dispatches <c>HealthManager.SendDeathEvent</c> at most once per <paramref name="hm"/> instance ID
+        /// when a custom/special-death boss reaches zero HP without triggering death transitions normally.
+        /// </summary>
         public static void NotifySpecialBossZeroHpIfNeeded(HealthManager hm)
         {
             if (hm == null) return;
@@ -4815,6 +5288,11 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Invokes <c>deathReset</c> on <paramref name="primedSentinelType"/> when a new Song Knight <c>Control</c> FSM
+        /// (identified by containing <c>First Idle</c>) becomes enabled in <c>Hang_17b</c> while <c>control</c> still
+        /// points to a prior instance.
+        /// </summary>
         public static void PrePrimedSentinelOnFsmEnabled(PlayMakerFSM fsm, Type primedSentinelType)
         {
             if (fsm == null || primedSentinelType == null) return;
@@ -4852,6 +5330,10 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>
+        /// Safe wrapper around <c>PlayMakerFSM.SetState</c> for Primed Sentinel that prevents telegraphed followup
+        /// coroutines from overriding death/defeat states or yanking Song Knight out of an active stun/recovery state.
+        /// </summary>
         public static void PrimedSentinelSafeSetState(PlayMakerFSM fsm, string stateName)
         {
             if (fsm == null || string.IsNullOrEmpty(stateName)) return;
@@ -4885,6 +5367,11 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>
+        /// Post-FixedUpdate state and HP guard for Primed Sentinel: clamps Pantheon-scaled Phase 1 HP back to
+        /// <c>INITIAL_HP</c>, clears <c>stunCounter</c> mid-stun, forces a fallback Phase 2 transition after recovery at or
+        /// below <c>PHASE_2_THRESHOLD</c>, resets stuck <c>risingSlashing</c>, and clears leftover Phase 2 invincibility.
+        /// </summary>
         public static void PostPrimedSentinelFixedUpdate(Type primedSentinelType)
         {
             if (primedSentinelType == null) return;
@@ -4963,6 +5450,10 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>
+        /// Stops active Primed Sentinel FSM coroutines before death reset and dispatches <c>ZERO HP</c> plus boss-death
+        /// notifications if <c>healthManager.hp &lt;= 0</c> while <c>isDead</c> is still false.
+        /// </summary>
         public static void PrePrimedSentinelDeathReset(Type primedSentinelType)
         {
             if (primedSentinelType == null) return;
@@ -4990,6 +5481,11 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>
+        /// Fast-loads <c>tile*.png</c> sprites directly via <see cref="ImageConversion.LoadImage"/> into
+        /// <c>HKS1in10000</c>'s <c>foxyFrames</c> list and initializes its <c>AudioSource</c> + <c>LoadAudioClipCoroutine</c>
+        /// using the discovered <c>jumpscare.ogg</c> file.
+        /// </summary>
         public static void HKS1in10000LoadOverlayFramesFast(object pluginInstance)
         {
             if (pluginInstance == null) return;
@@ -5006,6 +5502,7 @@ namespace SilksongMobileAPI
                 string dir = !string.IsNullOrEmpty(dllLoc) ? Path.GetDirectoryName(dllLoc) : null;
                 if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
 
+                // Search plugin folder (and parent folder if packaged one level down) for sorted tile*.png frames.
                 string[] files = Directory.GetFiles(dir, "tile*.png", SearchOption.AllDirectories);
                 if (files.Length == 0)
                 {
@@ -5068,9 +5565,16 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Tracks whether <see cref="PrewarmWeaverHeroCombat"/> has already run for the current hero.</summary>
         private static bool _weaverHeroCombatPrewarmed;
+        /// <summary>Avoids rescanning assemblies once <c>WeaverCrestMod.WeaverCombat</c> lookup has been performed.</summary>
         private static bool _weaverCombatSearchDone;
+        /// <summary>Most recent <see cref="HeroController"/> instance prewarmed for Weaver combat assets.</summary>
         private static HeroController _lastPrewarmedWeaverHero;
+        /// <summary>
+        /// Prewarms <c>WeaverCrestMod</c> hero combat moves, visuals, audio clips, slash skins, and cross-slash clips
+        /// once per <see cref="HeroController"/> instance outside scene loads.
+        /// </summary>
         public static void PrewarmWeaverHeroCombat(HeroController hero)
         {
             if ((object)hero == null || (_weaverHeroCombatPrewarmed && ReferenceEquals(_lastPrewarmedWeaverHero, hero))) return;
@@ -5106,6 +5610,7 @@ namespace SilksongMobileAPI
                 }
                 if (wcComponent == null) return;
 
+                // Prewarm normal combo and up-slash assets.
                 var moveDefs = _weaverCombatTypeCache.Assembly.GetType("WeaverCrestMod.WeaverMoveDefinitions", false);
                 var prewarmMove = _weaverCombatTypeCache.GetMethod("PrewarmNormalMoveAssets", SFlags);
                 if (moveDefs != null && prewarmMove != null)
@@ -5121,6 +5626,7 @@ namespace SilksongMobileAPI
                     try { if (upMove != null) prewarmMove.Invoke(wcComponent, new object[] { upMove, false }); } catch (System.Exception __apiEx_77) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2967", __apiEx_77); }
                 }
 
+                // Prewarm special attack visuals and audio clips.
                 try { _weaverCombatTypeCache.GetMethod("PrewarmAirSpinVisual", SFlags)?.Invoke(wcComponent, null); } catch (System.Exception __apiEx_78) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2970", __apiEx_78); }
                 try { _weaverCombatTypeCache.GetMethod("PrewarmCounterSwingClip", SFlags)?.Invoke(wcComponent, null); } catch (System.Exception __apiEx_79) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2971", __apiEx_79); }
                 try { _weaverCombatTypeCache.GetMethod("PrewarmBrutalSmashAimMarker", SFlags)?.Invoke(wcComponent, null); } catch (System.Exception __apiEx_80) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L2972", __apiEx_80); }
@@ -5152,12 +5658,20 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>True once startup batch scene extraction for Pharloom's Glory and dependent mods has completed.</summary>
         public static volatile bool IsPharloomsGloryBatchComplete;
+        /// <summary>Number of scenes extracted so far in the current batch extraction pass.</summary>
         public static volatile int PharloomsGloryScenesDone;
+        /// <summary>Total scene count queued for the current batch extraction pass (defaults to 4).</summary>
         public static volatile int PharloomsGloryScenesTotal = 4;
+        /// <summary>Name of the scene currently being extracted during batch extraction.</summary>
         public static volatile string PharloomsGloryCurrentExtractingScene = "";
 
+        /// <summary>Assembly count at last <see cref="HasPharloomsGlory"/> check to avoid redundant scans.</summary>
         private static int _pgLastAsmCount = -1;
+        /// <summary>
+        /// Checks whether the <c>PharloomsGlory</c> assembly is loaded and caches it in <see cref="_pharloomsGloryAssembly"/>.
+        /// </summary>
         public static bool HasPharloomsGlory()
         {
             if (_pharloomsGloryAssembly != null) return true;
@@ -5176,6 +5690,10 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Discovers <c>Silksong.AssetHelper</c> request containers across loaded assemblies and merges all
+        /// <c>Request.SceneAssets</c> entries into <see cref="_pendingScenePathsByScene"/> for batch pre-extraction.
+        /// </summary>
         private static void CollectAllAssetHelperRequestedSceneAssets()
         {
             try
@@ -5189,6 +5707,7 @@ namespace SilksongMobileAPI
                                ?? asm.GetType("Silksong.AssetHelper.Plugin", false);
                     if (apiType == null) continue;
 
+                    // Support both direct Request static members and nested AssetRequestAPI.Request structures.
                     object reqObj = null;
                     var staticReqField = apiType.GetField("Request", SFlags);
                     var staticReqProp = apiType.GetProperty("Request", SFlags);
@@ -5239,9 +5758,15 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_84) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L3083", __apiEx_84); }
         }
 
+        /// <summary>Cached static <c>ManagedAsset`1</c> fields discovered across loaded mod assemblies.</summary>
         private static readonly List<FieldInfo> _cachedManagedAssetStaticFields = new List<FieldInfo>();
+        /// <summary>Assembly count at last scan for static <c>ManagedAsset`1</c> fields.</summary>
         private static int _lastManagedAssetScanAsmCount = -1;
 
+        /// <summary>
+        /// Discovers static <c>ManagedAsset`1</c> fields across loaded mod assemblies (skipping core framework assemblies)
+        /// and binds both static fields and tracked <see cref="_allKnownManagedAssets"/> references from the template cache.
+        /// </summary>
         public static void BindAllModManagedAssetsFromTemplateCache()
         {
             try
@@ -5259,6 +5784,7 @@ namespace SilksongMobileAPI
                         var asm = asms[a];
                         if (asm == null) continue;
                         string an = asm.GetName().Name ?? "";
+                        // Skip runtime, Unity, game, and bridge assemblies to limit reflection overhead to mods.
                         if (string.IsNullOrEmpty(an) ||
                             an.StartsWith("System", StringComparison.OrdinalIgnoreCase) ||
                             an.StartsWith("Unity", StringComparison.OrdinalIgnoreCase) ||
@@ -5295,6 +5821,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Bind cached static ManagedAsset<T> fields.
                 for (int i = 0; i < _cachedManagedAssetStaticFields.Count; i++)
                 {
                     try
@@ -5304,6 +5831,7 @@ namespace SilksongMobileAPI
                     }
                     catch (System.Exception __apiEx_87) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L3143", __apiEx_87); }
                 }
+                // Bind instance ManagedAssets tracked via weak references and prune collected entries.
                 lock (_allKnownManagedAssets)
                 {
                     for (int i = _allKnownManagedAssets.Count - 1; i >= 0; i--)
@@ -5321,6 +5849,12 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_89) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L3159", __apiEx_89); }
         }
 
+        /// <summary>
+        /// Preloader coroutine that gathers all requested scene assets (plus explicit scene dependencies for
+        /// <c>PaleAutomaton</c>, <c>PhantinelBoss</c>, <c>LostAndChained</c>, <c>PharloomsGlory</c>, and
+        /// <c>AeternalEverwatcher</c>), executes or awaits batch additive scene extraction, syncs templates into
+        /// <c>AeternalEverwatcher</c>, binds all <c>ManagedAsset</c>s, and marks <see cref="IsPharloomsGloryBatchComplete"/>.
+        /// </summary>
         public static IEnumerator RunPreloaderPharloomsGloryBatchExtract()
         {
             bool hasPg = HasPharloomsGlory();
@@ -5330,6 +5864,7 @@ namespace SilksongMobileAPI
             bool hasLc = HasLostAndChained();
             CollectAllAssetHelperRequestedSceneAssets();
 
+            // Queue explicit boss/prop prefabs required by Sentinel/Cradle mods if not already requested.
             if (hasPa || hasFs || hasLc)
             {
                 lock (_pendingScenePathsByScene)
@@ -5409,10 +5944,12 @@ namespace SilksongMobileAPI
                 yield break;
             }
 
+            // Wait on an in-flight batch extraction or launch RunPharloomsGloryBatchExtractCoroutine once.
             if (_pharloomsGloryBatchRunning)
             {
                 int waitExisting = 0;
                 while (_pharloomsGloryBatchRunning && waitExisting++ < 600)
+            // Start immediately on Menu_Title before save-slot selection
                     yield return new WaitForSeconds(0.05f);
             }
             else if (!IsPharloomsGloryBatchComplete)
@@ -5433,6 +5970,10 @@ namespace SilksongMobileAPI
             IsPharloomsGloryBatchComplete = true;
         }
 
+        /// <summary>
+        /// Coroutine that periodically enforces Pharloom's Glory Coral music replacement while the player remains
+        /// in a Coral-region scene (up to 8 checks at 0.4s intervals after <paramref name="initialWait"/>).
+        /// </summary>
         private static IEnumerator CoEnsurePharloomsGloryMusic(string scName, float initialWait = 0.2f)
         {
             if (initialWait > 0f)
@@ -5447,6 +5988,11 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Applies <c>PharloomsGlory</c>'s configured Coral music replacement (<c>BlastedStepsMusic</c> or
+        /// <c>SandsOfKarakMusic</c>) to both dedicated bridge <see cref="AudioSource"/>s and <see cref="AudioManager"/>
+        /// music channels/cues, keeping sub-track sample positions synchronized.
+        /// </summary>
         public static void ApplyPharloomsGloryMusicImmediately(string scName)
         {
             if (_pharloomsGloryAssembly == null) return;
@@ -5512,6 +6058,7 @@ namespace SilksongMobileAPI
 
                 EnsurePharloomsGloryDedicatedAudioSources();
 
+                // Apply and start the main track on both the dedicated bridge AudioSource and AudioManager slot 0.
                 if (targetMainClip != null)
                 {
                     bool mainClipChanged = (_lastAppliedPgMainClip != targetMainClip) || !string.Equals(_lastAppliedPgScene, scName, StringComparison.OrdinalIgnoreCase);
@@ -5562,6 +6109,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Apply and start the sub/layer track, matching timeSamples to the main source when playing.
                 if (targetSubClip != null)
                 {
                     bool subClipChanged = (_lastAppliedPgSubClip != targetSubClip);
@@ -5621,6 +6169,12 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Coroutine for the <c>PhantinelBoss</c> (<c>Organ_01</c>) dual-boss fight that attaches <c>PhantinelComponent</c>
+        /// to <c>Phantom</c> if needed, remaps <c>Second Sentinel</c>'s cloned <c>Hang_17b</c> <c>ConstrainPosition</c> bounds
+        /// and FSM coordinates to <c>Organ_01</c>, splits shared <c>BoolTest</c> actions so <c>Do Move</c> runs in Phase 1,
+        /// keeps Second Sentinel inside the arena, and wakes it once Phantom or <c>Boss Scene</c> engages.
+        /// </summary>
         private static IEnumerator CoEnsureForsakenSentinelsArenaActive()
         {
             const float ArenaMinX = 72.15f;
@@ -5649,6 +6203,7 @@ namespace SilksongMobileAPI
                     PlayMakerFSM senControl = sentiGo != null ? FSMUtility.LocateMyFSM(sentiGo, "Control") : null;
                     PlayMakerFSM bossSceneFsm = bossSceneGo != null ? FSMUtility.LocateMyFSM(bossSceneGo, "Control") : null;
 
+                    // Attach PhantinelComponent to Phantom if Second Sentinel has not been spawned yet.
                     if (sentiGo == null && phantomGo != null)
                     {
                         try
@@ -5768,6 +6323,7 @@ namespace SilksongMobileAPI
                             }
                         }
 
+                        // Re-commit modified FSM states across Sentinel, Phantom, and Boss Scene FSMs.
                         PlayMakerHybridCLRBridge.FinalizePlayMakerFsmStatesAfterModPatch(senControl);
                         if (phanControl != null)
                             PlayMakerHybridCLRBridge.FinalizePlayMakerFsmStatesAfterModPatch(phanControl);
@@ -5817,6 +6373,7 @@ namespace SilksongMobileAPI
                             bossSceneStarted = bsState == "Battle Start" || bsState == " Start Battle" || bsState == " fight" ||
                                                bsState.IndexOf("Battle", StringComparison.OrdinalIgnoreCase) >= 0;
                         }
+                        // Send wake events once Phantom or Boss Scene starts combat, or after 4 poll steps (~1.8s).
                         if (phantomActive || bossSceneStarted || step >= 4)
                         {
                             if (curSenState == "Init" || curSenState == "Dormant" || curSenState == "Encountered" || string.IsNullOrEmpty(curSenState))
@@ -5857,6 +6414,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Assigns <paramref name="spriteObj"/> onto the private <c>icon</c> <see cref="SpriteRenderer"/> field of a
+        /// <see cref="CollectableUIMsg"/> popup when catching fish.
+        /// </summary>
         public static void AssignCatchFishPopupSprite(object msgObj, object spriteObj)
         {
             if (msgObj == null || !(spriteObj is Sprite sp) || sp == null) return;
@@ -5875,6 +6436,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_103) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L3681", __apiEx_103); }
         }
 
+        /// <summary>
+        /// Strips <c>DeactivateIfPlayerdataTrue</c> / <c>DeactivateIfPlayerdataFalse</c> components and disables
+        /// <see cref="PersistentBoolItem"/> components on a cloned Pale Automaton hierarchy so it stays active in <c>Arborium_11</c>.
+        /// </summary>
         private static void StripPaleAutomatonDeactivateComponents(GameObject root)
         {
             if (root == null) return;
@@ -5900,15 +6465,21 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Prevents concurrent executions of <see cref="CoEnsurePaleAutomatonArenaActive"/>.</summary>
         private static bool _paleAutomatonCoroutineRunning;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.bossScene</c> boolean field.</summary>
         private static FieldInfo _paBossSceneField;
+        /// <summary>Tracks whether <see cref="_paBossSceneField"/> and <see cref="_paSongKnightField"/> have been resolved.</summary>
         private static bool _paBossSceneFieldLookedUp;
+        /// <summary>Reflected static <c>PaleAutomaton.Settings.DISABLE_PARRY_FREEZE</c> boolean field.</summary>
         private static FieldInfo _paDisableParryFreezeField;
+        /// <summary>Tracks whether <see cref="_paDisableParryFreezeField"/> has been resolved.</summary>
         private static bool _paDisableParryFreezeFieldLookedUp;
         private static BepInEx.Configuration.ConfigEntryBase _paDisableParryFreezeConfigEntry;
         private static bool _paDisableParryFreezeConfigLookedUp;
         private static bool _paParryFreezeSyncing;
 
+        /// <summary>Lazily resolves and caches Pale Automaton's <c>Accessibility: Disable Parry Freeze</c> BepInEx config entry via reflection.</summary>
         private static BepInEx.Configuration.ConfigEntryBase ResolvePaleAutomatonDisableParryFreezeConfigEntry()
         {
             if (_paDisableParryFreezeConfigLookedUp && _paDisableParryFreezeConfigEntry != null)
@@ -5956,6 +6527,7 @@ namespace SilksongMobileAPI
             return _paDisableParryFreezeConfigEntry;
         }
 
+        /// <summary>Returns true only if neither IRIS's <c>PaleAutomatonParryFreeze</c> nor Pale Automaton's <c>Disable Parry Freeze</c> disables parry freeze frames.</summary>
         public static bool IsPaleAutomatonParryFreezeEnabled()
         {
             if (SilksongMobileAPIPlugin.CfgPaleAutomatonParryFreeze != null &&
@@ -5973,6 +6545,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Harmony prefix on <c>GameManager.FreezeMoment(int)</c> suppressing <c>NailClashEffect</c> (3) when parry freeze is disabled and type 10 in <c>Arborium_11</c>.</summary>
         public static bool PaleAutomatonFreezeMomentInt_Prefix(int type)
         {
             if ((type == 3 || type == 10) && IsPaleAutomatonBossSceneActive())
@@ -5983,6 +6556,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Harmony prefix on <c>GameManager.FreezeMoment(FreezeMomentTypes, Action)</c> suppressing parry freeze in <c>Arborium_11</c> and safely invoking <paramref name="onFinish"/>.</summary>
         public static bool PaleAutomatonFreezeMomentEnum_Prefix(GlobalEnums.FreezeMomentTypes type, Action onFinish)
         {
             int t = (int)type;
@@ -5997,6 +6571,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Performs re-entrancy-safe two-way synchronization between IRIS's <c>PaleAutomatonParryFreeze</c>, Pale Automaton's <c>Disable Parry Freeze</c>, and <c>PaleAutomaton.Settings.DISABLE_PARRY_FREEZE</c>.</summary>
         public static void SyncPaleAutomatonParryFreezeSetting(bool? explicitEnableFreeze = null, bool? explicitDisableFreeze = null)
         {
             if (_paParryFreezeSyncing) return;
@@ -6058,8 +6633,13 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.songKnight</c> GameObject field.</summary>
         private static FieldInfo _paSongKnightField;
 
+        /// <summary>
+        /// Returns true if the Pale Automaton encounter is actively running in <c>Arborium_11</c>, and optionally validates
+        /// that <paramref name="dh"/> belongs to <c>Arborium_11</c> or <c>DontDestroyOnLoad</c> pooled attacks.
+        /// </summary>
         public static bool IsPaleAutomatonBossSceneActive(DamageHero dh = null)
         {
             try
@@ -6107,32 +6687,58 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Indicates whether Pale Automaton phase-tracking reflection fields have been looked up.</summary>
         private static bool _paPhaseFieldsLookedUp;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.healthManager</c> field.</summary>
         private static FieldInfo _paHealthManagerField;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.controlFsm</c> field.</summary>
         private static FieldInfo _paControlFsmField;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.PHASE_2</c> flag field.</summary>
         private static FieldInfo _paPhase2Field;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.PHASE_3</c> flag field.</summary>
         private static FieldInfo _paPhase3Field;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.PHASE_4</c> flag field.</summary>
         private static FieldInfo _paPhase4Field;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.PHASE_2_THRESHOLD</c> HP threshold field.</summary>
         private static FieldInfo _paPhase2ThreshField;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.PHASE_3_THRESHOLD</c> HP threshold field.</summary>
         private static FieldInfo _paPhase3ThreshField;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.PHASE_4_THRESHOLD</c> HP threshold field.</summary>
         private static FieldInfo _paPhase4ThreshField;
+        /// <summary>Reflected static <c>PaleAutomatonPlugin.dead</c> flag field.</summary>
         private static FieldInfo _paDeadField;
+        /// <summary>Reflected static <c>CustomBehaviour.crossSlashSetup</c> field indicating Phase 3 readiness.</summary>
         private static FieldInfo _paCustomBehavCrossSlashField;
+        /// <summary>Reflected static <c>CustomBehaviour.teleporting</c> flag checked before OOB rescue.</summary>
         private static FieldInfo _paCustomBehavTeleportingField;
+        /// <summary>Reflected parameterless <c>PaleAutomatonPlugin.PhaseCheck()</c> method.</summary>
         private static MethodInfo _paPhaseCheckMi;
+        /// <summary>True while <see cref="CoWatchPaleAutomatonPhase2Bounds"/> is running.</summary>
         private static bool _paPhase2WatchRunning;
+        /// <summary>Caps diagnostic combat event logs to the first 5 events per fight.</summary>
         private static int _paDiagEventCount;
+        /// <summary>Number of combat events observed at or below the Phase 2 HP threshold before transition.</summary>
         private static int _paBelowP2Hits;
+        /// <summary>Unscaled timestamp when HP first dropped to or below the Phase 2 threshold.</summary>
         private static float _paBelowP2FirstTime;
+        /// <summary>Number of combat events observed at or below the Phase 3 HP threshold before transition.</summary>
         private static int _paBelowP3Hits;
+        /// <summary>Unscaled timestamp when HP first dropped to or below the Phase 3 threshold.</summary>
         private static float _paBelowP3FirstTime;
+        /// <summary>Prevents invoking fallback <c>PhaseCheck()</c> for Phase 2 more than once.</summary>
         private static bool _paPhase2FallbackFired;
+        /// <summary>Prevents invoking fallback <c>PhaseCheck()</c> for Phase 3 more than once.</summary>
         private static bool _paPhase3FallbackFired;
+        /// <summary>FSM state names where Pale Automaton inserts <c>LambdaAction</c> phase checks that may need hoisting.</summary>
         private static readonly string[] _paPhaseCheckStateNames = new string[]
         {
             "Set DiveSlash", "Set Dash Attack", "Set Wind Slash", "Set CrossSlash", "Set Rising Slash"
         };
 
+        /// <summary>
+        /// Lazily resolves and caches reflection handles for <c>PaleAutomatonPlugin</c> phase flags, thresholds,
+        /// <c>PhaseCheck</c>, and <c>PaleAutomaton.CustomBehaviour</c> fields.
+        /// </summary>
         private static void EnsurePaleAutomatonPhaseFieldsResolved()
         {
             if (_paPhaseFieldsLookedUp) return;
@@ -6167,6 +6773,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Resets Pale Automaton phase-guard counters and fallback flags at the start of an <c>Arborium_11</c> encounter.
+        /// </summary>
         public static void ResetPaleAutomatonPhaseDiagState()
         {
             _paDiagEventCount = 0;
@@ -6178,6 +6787,10 @@ namespace SilksongMobileAPI
             _paPhase3FallbackFired = false;
         }
 
+        /// <summary>
+        /// Returns true if <paramref name="act"/> is a PlayMaker transition action (<c>SendEvent*</c>, <c>SendRandomEvent*</c>,
+        /// or <c>NextFrameEvent</c>) that can exit the state before trailing <c>LambdaAction</c>s execute.
+        /// </summary>
         private static bool IsFsmImmediateTransitionAction(HutongGames.PlayMaker.FsmStateAction act)
         {
             if (act == null) return false;
@@ -6187,6 +6800,11 @@ namespace SilksongMobileAPI
                    string.Equals(tn, "NextFrameEvent", StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// Inspects Pale Automaton attack-setup FSM states for <c>LambdaAction</c> phase checks and, when a
+        /// <c>LambdaAction</c> appears after an immediate transition action, hoists all <c>LambdaAction</c>s to the front
+        /// of the state's action list so <c>PhaseCheck()</c> runs before the state exits.
+        /// </summary>
         private static bool InspectAndHoistPaleAutomatonPhaseCheckStates(PlayMakerFSM ctrlFsm, out int hoistedCount, out string summary)
         {
             hoistedCount = 0;
@@ -6234,6 +6852,7 @@ namespace SilksongMobileAPI
                 else if (firstSendIdx >= 0 && lastLambdaIdx > firstSendIdx &&
                          (SilksongMobileAPIPlugin.CfgPaleAutomatonPhaseGuard?.Value ?? true))
                 {
+                    // Place all LambdaActions ahead of transition/other actions while preserving relative order.
                     var reordered = new HutongGames.PlayMaker.FsmStateAction[acts.Length];
                     int dst = 0;
                     for (int a = 0; a < acts.Length; a++)
@@ -6255,11 +6874,17 @@ namespace SilksongMobileAPI
             return anyMissingLambda;
         }
 
+        /// <summary>
+        /// Processes Pale Automaton combat events (hits and <c>NailClash</c> parries): applies configurable minimum parry
+        /// damage without bypassing phase HP floors, launches the Phase 2 bounds watcher coroutine, and invokes fallback
+        /// <c>PhaseCheck()</c> once per threshold if HP drops past Phase 2 or Phase 3 without transitioning.
+        /// </summary>
         public static void OnPaleAutomatonCombatEvent(HealthManager hm, DamageHero dh, string source)
         {
             if (!IsPaleAutomatonBossSceneActive(dh)) return;
             try
             {
+                    // Stop watching once Phase 3 starts or the boss dies.
                 EnsurePaleAutomatonPhaseFieldsResolved();
                 var paHm = _paHealthManagerField?.GetValue(null) as HealthManager;
                 if (paHm == null || (UnityEngine.Object)paHm == null) return;
@@ -6272,6 +6897,7 @@ namespace SilksongMobileAPI
                 bool p3 = _paPhase3Field != null && _paPhase3Field.GetValue(null) is bool b3 && b3;
                 bool p4 = _paPhase4Field != null && _paPhase4Field.GetValue(null) is bool b4 && b4;
 
+                // Enforce a minimum parry damage floor on NailClash without skipping the next phase threshold.
                 if (string.Equals(source, "NailClash", StringComparison.Ordinal))
                 {
                     int minParry = SilksongMobileAPIPlugin.CfgPaleAutomatonMinParryDamage?.Value ?? 10;
@@ -6300,11 +6926,13 @@ namespace SilksongMobileAPI
                     SilksongMobileAPIPlugin.LogDiagnosticInfo($"[PaleAutomatonDiag] {source}[{_paDiagEventCount}]: hp={hp}, p2T={p2Thresh}, p3T={p3Thresh}, p2={p2}, p3={p3}, state='{curState}'.");
                 }
 
+                // Start the Phase 2 OOB safety watcher as soon as Phase 2 is active.
                 if (p2 && !p3 && !_paPhase2WatchRunning && (SilksongMobileAPIPlugin.CfgPaleAutomatonPhaseGuard?.Value ?? true) && SilksongMobileAPIPlugin.Instance != null)
                 {
                     SilksongMobileAPIPlugin.Instance.StartCoroutine(CoWatchPaleAutomatonPhase2Bounds());
                 }
 
+                // Trigger fallback Phase 2 or Phase 3 transition once if HP crosses threshold without PhaseCheck firing.
                 if (!p2 && hp <= p2Thresh)
                 {
                     _paBelowP2Hits++;
@@ -6359,11 +6987,17 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Grounds Pale Automaton (<paramref name="skGo"/>) by zeroing velocity, restoring gravity and upright rotation,
+        /// and either repositioning it 10 units horizontally from the hero on floor Y (<c>12.9413f</c>) in <c>First Idle</c>
+        /// or clamping out-of-range vertical coordinates back to floor height.
+        /// </summary>
         private static void GroundPaleAutomatonForPhase2(GameObject skGo, bool repositionNearHero, PlayMakerFSM ctrlFsm)
         {
             if (skGo == null || (UnityEngine.Object)skGo == null) return;
             try
             {
+                // Clear stray velocity and ensure gravity isn't stuck disabled after aerial/dash attacks.
                 var rb = skGo.GetComponent<Rigidbody2D>();
                 if (rb != null)
                 {
@@ -6375,6 +7009,7 @@ namespace SilksongMobileAPI
                 var pos = skGo.transform.position;
                 if (repositionNearHero && HeroController.instance != null)
                 {
+                    // Place Song Knight 10 units to the hero's current side at arena floor level and reset FSM to First Idle.
                     float hx = HeroController.instance.transform.position.x;
                     float side = (pos.x >= hx) ? 10f : -10f;
                     skGo.transform.position = new Vector3(hx + side, 12.9413f, pos.z);
@@ -6395,6 +7030,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Coroutine polling every 0.5 seconds during Pale Automaton Phase 2 in <c>Arborium_11</c> to rescue Song Knight
+        /// back near the hero if it drifts out of vertical bounds (<c>y &gt; 30</c> or <c>y &lt; 8</c>) or more than 45 units away horizontally.
+        /// </summary>
         private static IEnumerator CoWatchPaleAutomatonPhase2Bounds()
         {
             if (_paPhase2WatchRunning) yield break;
@@ -6420,6 +7059,7 @@ namespace SilksongMobileAPI
                     bool p2 = _paPhase2Field != null && _paPhase2Field.GetValue(null) is bool b2 && b2;
                     if (!p2) continue;
 
+                    // Skip OOB checks while the mod is intentionally teleporting Song Knight.
                     bool tp = _paCustomBehavTeleportingField != null && _paCustomBehavTeleportingField.GetValue(null) is bool bt && bt;
                     if (tp) continue;
 
@@ -6447,26 +7087,47 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// MonoBehaviour guard attached to <c>Song Knight</c> in <c>Hang_17b</c> for <c>RebelliousSecondSentinel</c>.
+        /// Stays disarmed during intro until the fight begins and Song Knight enters the arena, then rescues it back onto
+        /// the arena floor with an attack re-entry state whenever it exits the <c>[27.5..51.5, 4.0..25.0]</c> bounds.
+        /// </summary>
         public sealed class RebelliousSentinelArenaGuard : MonoBehaviour
         {
             // Trigger re-entry ONLY when Song Knight is strictly outside Hang_17b's outer walls/floor/ceiling.
             // Never touches position, velocity, or FSM during normal attacks inside [27.5..51.5, 4.0..25.0].
             private const float OobMinX = 27.5f;
+            /// <summary>Right outer arena X bound beyond which Song Knight is considered out of bounds.</summary>
             private const float OobMaxX = 51.5f;
+            /// <summary>Bottom outer arena Y bound below which Song Knight is considered out of bounds.</summary>
             private const float OobMinY = 4.0f;
+            /// <summary>Top outer arena Y bound above which Song Knight is considered out of bounds.</summary>
             private const float OobMaxY = 25.0f;
+            /// <summary>Minimum safe X coordinate used when clamping Song Knight back inside the arena.</summary>
             private const float SafeMinX = 32.0f;
+            /// <summary>Maximum safe X coordinate used when clamping Song Knight back inside the arena.</summary>
             private const float SafeMaxX = 47.0f;
+            /// <summary>Floor Y coordinate where Song Knight is placed upon OOB rescue.</summary>
             private const float ReentryFloorY = 6.2f;
+            /// <summary>Minimum seconds between consecutive OOB rescues.</summary>
             private const float RescueCooldown = 0.75f;
 
+            /// <summary>Cached "Control" PlayMakerFSM on Song Knight used to trigger re-entry attacks.</summary>
             private PlayMakerFSM _controlFsm;
+            /// <summary>Reflected static <c>SecondSentinel.hpRecheck</c> flag indicating the fight has started.</summary>
             private FieldInfo _hpRecheckField;
+            /// <summary>Reflected static <c>SecondSentinel.rotateDone</c> flag set to terminate out-of-bounds spin coroutines.</summary>
             private FieldInfo _rotateDoneField;
+            /// <summary>True once Song Knight has entered the safe interior after combat starts.</summary>
             private bool _armed;
+            /// <summary>Timestamp of the previous OOB rescue to enforce <see cref="RescueCooldown"/>.</summary>
             private float _lastRescueTime = -10f;
+            /// <summary>Counter alternated by bit parity to pick between dash and jump re-entry attacks.</summary>
             private int _rescueCount;
 
+            /// <summary>
+            /// Caches Song Knight's <c>Control</c> FSM and reflects <c>RebelliousSecondSentinel.SecondSentinel</c> state fields.
+            /// </summary>
             private void Awake()
             {
                 try
@@ -6483,6 +7144,9 @@ namespace SilksongMobileAPI
                 catch { }
             }
 
+            /// <summary>
+            /// Arms the guard once Song Knight enters the arena after combat starts, and rescues it if it escapes <c>Hang_17b</c> bounds.
+            /// </summary>
             private void LateUpdate()
             {
                 var tr = transform;
@@ -6521,6 +7185,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Performs a depth-first search under <paramref name="parent"/> for a transform whose name exactly matches <paramref name="targetName"/>.
+        /// </summary>
         private static Transform FindChildNamedRecursive(Transform parent, string targetName)
         {
             if (parent == null) return null;
@@ -6534,6 +7201,10 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>
+        /// Polls <paramref name="hangScene"/> (<c>Hang_17b</c>) up to 20 times to locate <c>Song Knight</c> and attach
+        /// <see cref="RebelliousSentinelArenaGuard"/> when <c>RebelliousSecondSentinel.SecondSentinel</c> and arena clamping are enabled.
+        /// </summary>
         public static IEnumerator CoAttachRebelliousSentinelArenaGuard(Scene hangScene)
         {
             if (SilksongMobileAPIPlugin.CfgClampRebelliousSentinelArena != null &&
@@ -6547,6 +7218,7 @@ namespace SilksongMobileAPI
             {
                 if (!hangScene.IsValid() || !hangScene.isLoaded) yield break;
 
+                // Search all scene root hierarchies recursively for "Song Knight".
                 Transform skTr = null;
                 try
                 {
@@ -6577,6 +7249,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Coroutine ensuring the <c>PaleAutomaton</c> boss spawns, initializes its PlayMaker FSM, retains its FsmUtil
+        /// modifications, wakes up cleanly, and stays rendered in <c>Arborium_11</c>.
+        /// </summary>
         private static IEnumerator CoEnsurePaleAutomatonArenaActive()
         {
             if (_paleAutomatonCoroutineRunning) yield break;
@@ -6588,6 +7264,7 @@ namespace SilksongMobileAPI
             try
             {
                 SyncPaleAutomatonParryFreezeSetting();
+                // Ensure hang04Battle remains false after scene setup scripts run.
                 if (PlayerData.instance != null)
                     PlayerData.instance.encounteredSongChevalierBoss = true;
                 BindAllModManagedAssetsFromTemplateCache();
@@ -6625,6 +7302,7 @@ namespace SilksongMobileAPI
                         BindAllModManagedAssetsFromTemplateCache();
                     }
 
+                    // Hide Merchant Quest Parent child 0 so the merchant NPC does not overlap the boss arena.
                     var merchantParent = GameObject.Find("Merchant Quest Parent");
                     if (merchantParent != null && merchantParent.transform.childCount > 0)
                     {
@@ -6639,6 +7317,7 @@ namespace SilksongMobileAPI
                     const BindingFlags SFlags = BindingFlags.Static | BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
                     var skGo = paPluginType.GetField("songKnight", SFlags)?.GetValue(null) as GameObject;
                     var ctrlFsm = paPluginType.GetField("controlFsm", SFlags)?.GetValue(null) as PlayMakerFSM;
+                    // Fallback: search loaded Control FSMs if PaleAutomatonPlugin's static fields are still null.
                     if (skGo == null && step <= 8)
                     {
                         var allFsms = UnityEngine.Object.FindObjectsOfType<PlayMakerFSM>();
@@ -6701,6 +7380,7 @@ namespace SilksongMobileAPI
 
                     if (!configuredFsmOnce)
                     {
+                        // Strip auto-deactivation components, move boss hierarchy into Arborium_11, and restore component enabled states.
                         var skBossSceneGo = paPluginType.GetField("songKnightBossScene", SFlags)?.GetValue(null) as GameObject;
                         if (skBossSceneGo != null)
                         {
@@ -6725,6 +7405,7 @@ namespace SilksongMobileAPI
                         RestoreTemplateComponentsEnabled(skGo);
                     }
 
+                    // Ensure the Control FSM is started before re-wiring states or checking Enc Wake lambdas.
                     bool forcedFsmInitThisTick = false;
                     if (!ctrlFsm.Fsm.Started)
                     {
@@ -6745,6 +7426,7 @@ namespace SilksongMobileAPI
                     if (!configuredFsmOnce)
                     {
                         configuredFsmOnce = true;
+                        // Raise sprite sorting order so Song Knight renders cleanly above arena geometry.
                         var sprites = skGo.GetComponentsInChildren<tk2dBaseSprite>(true);
                         if (sprites != null)
                         {
@@ -6754,6 +7436,7 @@ namespace SilksongMobileAPI
                             }
                         }
 
+                        // Route UNENCOUNTERED straight to Encountered so the boss never hides behind first-encounter gates.
                         var initSt = ctrlFsm.Fsm.GetState("Init");
                         if (initSt != null && initSt.Transitions != null)
                         {
@@ -6813,6 +7496,7 @@ namespace SilksongMobileAPI
                         {
                             SilksongMobileAPIPlugin.LogModException("PaleAutomaton", "VerifyOrReapplySetupPaleAutomaton", exSetup);
                         }
+                        // Inspect and hoist phase-check lambda actions so phase transitions fire reliably under HybridCLR.
                         int hoistedPhaseStates = 0;
                         string phaseStatesSummary = "";
                         try
@@ -6845,6 +7529,7 @@ namespace SilksongMobileAPI
                     if (!wokeAutomatonOnce)
                     {
                         string curState = ctrlFsm.ActiveStateName ?? "";
+                        // Nudge out of Pause if the template remained paused after activation.
                         if (curState == "Pause" && step >= 3)
                         {
                             if (!nudgedFromPauseOnce)
@@ -6885,6 +7570,7 @@ namespace SilksongMobileAPI
                             curState = ctrlFsm.ActiveStateName ?? "";
                         }
 
+                        // Trigger boss wake once ground spikes are built (or after timeout) and the hero approaches.
                         if (curState == "Dormant" || curState == "Encountered" || curState == "Enc Dormant" || curState == "Init")
                         {
                             var gspGo = paPluginType.GetField("groundSpikesParent", SFlags)?.GetValue(null) as GameObject;
@@ -6966,15 +7652,24 @@ namespace SilksongMobileAPI
             _paleAutomatonCoroutineRunning = false;
         }
 
+        /// <summary>Name of the most recent scene processed by <see cref="OnActiveSceneChanged"/> for duplicate-callback debouncing.</summary>
         private static string _lastHandledSceneName = "";
+        /// <summary>Unity frame count when <see cref="_lastHandledSceneName"/> was last processed.</summary>
         private static int _lastHandledSceneFrame = -999;
 
+        /// <summary>
+        /// Scene-transition dispatcher invoked when the active Unity scene changes: debounces rapid duplicate callbacks,
+        /// cleans up lingering extraction scenes/mod objects, repairs or hides <c>BossRushBanner</c> UI across transitions,
+        /// launches scene-specific boss/gauntlet compatibility coroutines, and activates or tears down <c>PharloomsGlory</c>
+        /// Coral audio, templates, and color overrides.
+        /// </summary>
         public static void OnActiveSceneChanged(Scene oldScene, Scene newScene)
         {
             try
             {
                 string scName = newScene.name;
                 if (string.IsNullOrEmpty(scName)) return;
+                // Ignore repeated callbacks for the same scene within 15 frames.
                 int curFrame = Time.frameCount;
                 if (string.Equals(_lastHandledSceneName, scName, StringComparison.OrdinalIgnoreCase) &&
                     Math.Abs(curFrame - _lastHandledSceneFrame) <= 15)
@@ -7001,12 +7696,14 @@ namespace SilksongMobileAPI
                                 {
                                     if (string.Equals(scName, "Menu_Title", StringComparison.OrdinalIgnoreCase))
                                     {
+                                        // Hide banner text when returning to the title screen.
                                         var c = txt.color;
                                         c.a = 0f;
                                         txt.color = c;
                                     }
                                     else
                                     {
+                                        // Restore RGB visibility and drop unsupported custom text materials in-game.
                                         var c = txt.color;
                                         c.r = 1f; c.g = 1f; c.b = 1f;
                                         txt.color = c;
@@ -7015,6 +7712,7 @@ namespace SilksongMobileAPI
                                             txt.material = null;
                                         }
                                     }
+                                    // Replace missing or LegacyRuntime/untextured fonts with a working mobile fallback font.
                                     if (txt.font == null || txt.font.name.IndexOf("LegacyRuntime", StringComparison.OrdinalIgnoreCase) >= 0 || txt.font.material == null || txt.font.material.mainTexture == null)
                                     {
                                         var goodFont = HarmonyBridge.GetFallbackFont();
@@ -7033,6 +7731,7 @@ namespace SilksongMobileAPI
 
                         if (string.Equals(scName, "Menu_Title", StringComparison.OrdinalIgnoreCase))
                         {
+                            // Fade UI outlines and ask BossBanner to hide its title cleanly on Menu_Title.
                             var outlines = bannerGo.GetComponentsInChildren<UnityEngine.UI.Outline>(true);
                             if (outlines != null)
                             {
@@ -7062,6 +7761,7 @@ namespace SilksongMobileAPI
                 }
                 catch (System.Exception __apiEx_108) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L3976", __apiEx_108); }
 
+                // Dispatch scene-specific boss arena and gauntlet setup coroutines.
                 if (string.Equals(scName, "Ant_Queen", StringComparison.OrdinalIgnoreCase))
                 {
                     if (SilksongMobileAPIPlugin.Instance != null)
@@ -7117,6 +7817,7 @@ namespace SilksongMobileAPI
                     SilksongMobileAPIPlugin.Instance.StartCoroutine(CoEnsureNonStopHallsGauntletReady());
                 }
 
+                // For all gameplay scenes, run the BossRush / arena fader-lift guard.
                 if (!string.IsNullOrEmpty(scName) &&
                     !string.Equals(scName, "Pre_Menu_Intro", StringComparison.OrdinalIgnoreCase) &&
                     !string.Equals(scName, "Menu_Title", StringComparison.OrdinalIgnoreCase) &&
@@ -7129,6 +7830,7 @@ namespace SilksongMobileAPI
 
                 if (_pharloomsGloryAssembly == null) return;
 
+                // Activate Pharloom's Glory Coral audio/templates inside Coral scenes; clean them up elsewhere.
                 if (IsCurrentSceneInCoral(scName))
                 {
                     EnsurePharloomsGloryAudioReloaded();
@@ -7172,6 +7874,7 @@ namespace SilksongMobileAPI
                         }
                     }
 
+                    // Reset any Coral scene color overrides applied by PatcherManager.
                     var pmType = _pharloomsGloryAssembly.GetType("PharloomsGlory.Managers.PatcherManager", false);
                     var pmInst = pmType?.GetField("instance", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
                     if (pmInst != null)
@@ -7184,6 +7887,11 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_112) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4089", __apiEx_112); }
         }
 
+        /// <summary>
+        /// Converts any non-world-space root <see cref="Canvas"/> whose GameObject name contains "ModCanvas"
+        /// from <see cref="CanvasScaler.ScaleMode.ConstantPixelSize"/> to <see cref="CanvasScaler.ScaleMode.ScaleWithScreenSize"/>
+        /// (1920x1080 reference, balanced width/height match) so PC mod UIs scale properly on mobile screens.
+        /// </summary>
         public static void NormalizeModCanvasScalers()
         {
             try
@@ -7193,6 +7901,7 @@ namespace SilksongMobileAPI
                 for (int i = 0; i < canvases.Length; i++)
                 {
                     var c = canvases[i];
+                    // Only adjust screen-space root canvases; nested or world-space canvases manage their own sizing.
                     if (c == null || !c.isRootCanvas || c.renderMode == RenderMode.WorldSpace) continue;
                     string goName = c.gameObject.name ?? "";
                     if (goName.IndexOf("ModCanvas", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -7208,17 +7917,28 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+            // Log reflection or UI access errors without interrupting scene setup.
             catch (System.Exception __apiEx_113) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4116", __apiEx_113); }
         }
 
+        /// <summary>Pinned Addressables bundle handles kept alive for RevoltAndDevotion boss assets.</summary>
         private static readonly Dictionary<string, AsyncOperationHandle> _pinnedRevoltBundleHandles =
             new Dictionary<string, AsyncOperationHandle>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Pinned Addressables scene handles retained so extracted Widow assets stay resident after unloading the temporary scene.</summary>
         private static readonly Dictionary<string, AsyncOperationHandle<SceneInstance>> _pinnedRevoltSceneHandles =
             new Dictionary<string, AsyncOperationHandle<SceneInstance>>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Tracks whether core Areabell/Belltown bundles have already been scanned and pinned.</summary>
         private static bool _revoltAreabellBundlesIndexed;
+        /// <summary>Pre-instantiated, inactive Widow "Boss Scene" template cached during Menu_Title preload.</summary>
         private static GameObject _cachedRevoltWidowTemplate;
+        /// <summary>Guards against running the Menu_Title Widow template preload coroutine more than once.</summary>
         private static bool _revoltWidowPreloadAttempted;
 
+        /// <summary>
+        /// Preloads <c>Scenes/Belltown_Shrine</c> additively at <c>Menu_Title</c> when <c>RevoltAndDevotion</c> is installed,
+        /// extracts an inactive <c>Boss Scene</c> Widow template (stripping non-combat encounter children), pins all referenced
+        /// assets/bundles, and unloads the temporary scene hierarchy so in-game boss entry requires zero additive scene loading.
+        /// </summary>
         public static IEnumerator CoPreloadRevoltWidowTemplate()
         {
             if (_revoltWidowPreloadAttempted || _cachedRevoltWidowTemplate != null) yield break;
@@ -7226,6 +7946,7 @@ namespace SilksongMobileAPI
             _revoltWidowPreloadAttempted = true;
 
             SilksongMobileAPIPlugin.LogDiagnosticInfo("[RevoltBridge] Preloading Belltown_Shrine Widow template at Menu_Title...");
+            // Pin and wait for prerequisite bell/spinner Addressables bundles before loading Belltown_Shrine.
             EnsureRevoltAreabellBundlesPinned();
             foreach (var kv in _pinnedRevoltBundleHandles)
             {
@@ -7234,6 +7955,7 @@ namespace SilksongMobileAPI
             }
 
             string addrKey = "Scenes/Belltown_Shrine";
+            // Suppress scene-reset side effects across all repackers while the additive extraction scene loads.
             SetAllRepackersExtracting(true, "Belltown_Shrine");
             var handle = UnityEngine.AddressableAssets.Addressables.LoadSceneAsync(
                 (object)addrKey,
@@ -7245,6 +7967,7 @@ namespace SilksongMobileAPI
 
             if (handle.IsValid())
             {
+                // Keep the scene handle pinned locally and in repackers so unloading the Scene doesn't release its bundles.
                 _pinnedRevoltSceneHandles["Belltown_Shrine"] = handle;
                 StorePinnedHandleInAllRepackers("belltown_shrine_revolt_scene", handle);
             }
@@ -7258,7 +7981,9 @@ namespace SilksongMobileAPI
 
                 if (loadedScene.IsValid() && loadedScene.isLoaded)
                 {
+                    // Locate the Widow encounter subtree under "Black Thread States Thread Only Variant/Normal World/Boss Scene".
                     GameObject widowOrig = null;
+                    // Deactivate all temporary scene roots before unloading to prevent stray Awake/Start calls.
                     foreach (var root in loadedScene.GetRootGameObjects())
                     {
                         if (root == null) continue;
@@ -7277,6 +8002,7 @@ namespace SilksongMobileAPI
                         var tpl = UnityEngine.Object.Instantiate(widowOrig);
                         tpl.name = "Boss Scene";
                         tpl.SetActive(false);
+                        // Remove Belltown Shrine-specific arena/progression objects not used in the Slab_10b duo fight.
                         string[] childDestroy = new[] { "Gates", "CamLock B", "Intro Spinner", "Bell Bench", "Challenge Region", "Speak Region" };
                         foreach (var cn in childDestroy)
                         {
@@ -7293,6 +8019,8 @@ namespace SilksongMobileAPI
                         SilksongMobileAPIPlugin.LogDiagnosticInfo("[RevoltBridge] Cached inactive Belltown_Shrine Widow template at Menu_Title.");
                     }
 
+                    // NOTE: Do NOT clone _Managers from Belltown_Shrine into Slab_10b (duplicating CustomSceneManager causes IL2CPP SIGABRT).
+                    // Deactivate remaining roots in temporary additive scene before unloading scene hierarchy.
                     foreach (var root in loadedScene.GetRootGameObjects())
                     {
                         if (root != null) root.SetActive(false);
@@ -7317,11 +8045,16 @@ namespace SilksongMobileAPI
             SetAllRepackersExtracting(false, string.Empty);
         }
 
+        /// <summary>
+        /// Scans all registered Addressables <see cref="IResourceLocator"/> instances for <c>.bundle</c> keys matching
+        /// the normalized filename/prefix of <paramref name="bundlePathOrPrefix"/> and pins their <see cref="IAssetBundleResource"/> handles.
+        /// </summary>
         public static void PinRevoltBundleByPrefix(string bundlePathOrPrefix)
         {
             if (string.IsNullOrEmpty(bundlePathOrPrefix)) return;
             try
             {
+                // Normalize Windows/Unix separators and strip any trailing ".bundle" extension.
                 string clean = Path.GetFileNameWithoutExtension(bundlePathOrPrefix.Replace('\\', '/')).ToLowerInvariant();
                 if (clean.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase))
                     clean = clean.Substring(0, clean.Length - 7);
@@ -7342,6 +8075,7 @@ namespace SilksongMobileAPI
                                 var bh = UnityEngine.AddressableAssets.Addressables.LoadAssetAsync<IAssetBundleResource>(keyStr);
                                 _pinnedRevoltBundleHandles[keyStr] = bh;
                             }
+                            // Continue pinning remaining bundle keys if a single key fails to load.
                             catch (System.Exception __apiEx_114) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4150", __apiEx_114); }
                         }
                     }
@@ -7350,6 +8084,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_115) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4155", __apiEx_115); }
         }
 
+        /// <summary>
+        /// Ensures core bundle prefixes required by the Widow boss (<c>areabell</c>, <c>belltown_shrine</c>, <c>spinner_thread_pull</c>)
+        /// are pinned once via Addressables.
+        /// </summary>
         private static void EnsureRevoltAreabellBundlesPinned()
         {
             if (_revoltAreabellBundlesIndexed && _pinnedRevoltBundleHandles.Count > 5) return;
@@ -7364,6 +8102,9 @@ namespace SilksongMobileAPI
                 PinRevoltBundleByPrefix(p);
         }
 
+        /// <summary>
+        /// Bridge helper invoked for RevoltAndDevotion asset requests; pins matching Addressables bundles by path/prefix.
+        /// </summary>
         public static void RevoltLoadAsset(string assetPath)
         {
             try
@@ -7376,6 +8117,10 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_116) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4181", __apiEx_116); }
         }
 
+        /// <summary>
+        /// Asynchronously clones or extracts Widow's <c>Boss Scene</c> hierarchy from <paramref name="sourceScene"/>
+        /// and moves it into <paramref name="targetScene"/> for RevoltAndDevotion.
+        /// </summary>
         public static System.Threading.Tasks.Task<GameObject> RevoltLoadWidowIntoScene(string sourceScene, Scene targetScene)
         {
             var tcs = new System.Threading.Tasks.TaskCompletionSource<GameObject>();
@@ -7390,8 +8135,14 @@ namespace SilksongMobileAPI
             return tcs.Task;
         }
 
+        /// <summary>
+        /// Coroutine backing <see cref="RevoltLoadWidowIntoScene"/>. Uses the preloaded <see cref="_cachedRevoltWidowTemplate"/>
+        /// when <paramref name="sourceScene"/> is <c>Belltown_Shrine</c>; otherwise falls back to additive scene extraction,
+        /// moves the clone into <paramref name="targetScene"/>, restores component enabled flags, and resolves <paramref name="tcs"/>.
+        /// </summary>
         private static IEnumerator CoRevoltLoadWidowIntoScene(string sourceScene, Scene targetScene, System.Threading.Tasks.TaskCompletionSource<GameObject> tcs)
         {
+            // Fast path: clone directly from the Menu_Title preloaded template to avoid loading Belltown_Shrine mid-game.
             if (_cachedRevoltWidowTemplate != null && string.Equals(sourceScene, "Belltown_Shrine", StringComparison.OrdinalIgnoreCase))
             {
                 GameObject fastClone = null;
@@ -7415,6 +8166,7 @@ namespace SilksongMobileAPI
                 yield break;
             }
 
+            // Fallback path: ensure prerequisite bundles are pinned and load sourceScene additively.
             GameObject widowClone = null;
             EnsureRevoltAreabellBundlesPinned();
 
@@ -7468,6 +8220,7 @@ namespace SilksongMobileAPI
                     if (widowOrig != null)
                     {
                         PinAllAssetsOnHierarchy(widowOrig);
+                        // Deactivate BEFORE Instantiate so Awake/OnEnable NEVER fire during template cloning!
                         widowOrig.SetActive(false);
                         widowClone = UnityEngine.Object.Instantiate(widowOrig);
                         widowClone.SetActive(false);
@@ -7525,7 +8278,11 @@ namespace SilksongMobileAPI
             tcs.TrySetResult(widowClone);
         }
 
+        /// <summary>Cached reflection reference to <c>RevoltAndDevotion.RevoltAndDevotionPlugin</c>.</summary>
         private static Type _revoltPluginType;
+        /// <summary>
+        /// Resolves and caches the <c>RevoltAndDevotion.RevoltAndDevotionPlugin</c> type across loaded assemblies.
+        /// </summary>
         private static Type GetRevoltPluginType()
         {
             if (_revoltPluginType != null) return _revoltPluginType;
@@ -7542,12 +8299,22 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Indicates whether the Slab_10b RevoltAndDevotion Widow encounter is currently active.</summary>
         private static bool _revoltActiveInSlab10b = false;
+        /// <summary>True once Widow and First Weaver have been synchronized for the current Slab_10b encounter.</summary>
         private static bool _revoltSynced = false;
+        /// <summary>Guards against triggering <c>StopWidowAfterDeath</c> more than once upon entering <c>Death Stagger</c>.</summary>
         private static bool _revoltDeathStopped = false;
+        /// <summary>Frame counter used to throttle <c>GameObject.Find</c> polling while waiting for First Weaver wakeup.</summary>
         private static int _revoltPollFrame = 0;
+        /// <summary>Cached reflection field for <c>RevoltAndDevotionPlugin.foundWidowControl</c>.</summary>
         private static FieldInfo _revoltFoundWidowField;
+        /// <summary>Cached reflection field for <c>RevoltAndDevotionPlugin.widowControl</c>.</summary>
         private static FieldInfo _revoltWidowCtrlField;
+        /// <summary>
+        /// Resets RevoltAndDevotion Slab_10b sync flags and clears the mod's cached boss static references on scene transitions,
+        /// skipping resets triggered by additive extraction loads.
+        /// </summary>
         public static void ResetRevoltAndDevotionState()
         {
             // Do not wipe state when additive Belltown_Shrine extraction fires SceneManager.sceneLoaded!
@@ -7569,6 +8336,11 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_118) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4337", __apiEx_118); }
         }
 
+        /// <summary>
+        /// Monitors and synchronizes the RevoltAndDevotion duo boss fight in <c>Slab_10b</c>: triggers <c>StopWidowAfterDeath</c>
+        /// when Widow reaches <c>Death Stagger</c>, detects First Weaver wakeup, forces Widow's <c>Intro In</c> state and spawn
+        /// position, disables conflicting stun/death FSMs and stagger actions, and initializes Phase 1 HP on both bosses.
+        /// </summary>
         public static void EnsureRevoltAndDevotionWidowSynced()
         {
             if (!_revoltActiveInSlab10b) return;
@@ -7634,6 +8406,7 @@ namespace SilksongMobileAPI
                         if (fsm != null)
                         {
                             string st = fsm.ActiveStateName ?? "";
+                            // Consider First Weaver awake once it leaves idle/dormant initial states.
                             if (!string.IsNullOrEmpty(st) && st != "Init" && st != "Rest" && st != "Dormant" && st != "Sleep")
                             {
                                 sinnerCtrl = fsm;
@@ -7693,6 +8466,7 @@ namespace SilksongMobileAPI
                     }
                     catch (System.Exception __apiEx_120) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4436", __apiEx_120); }
 
+                    // Synchronize Phase 1 HP on both bosses (default 1300 if PHASE_1_HP field is absent).
                     int phase1Hp = fPhase1Hp != null ? (int)fPhase1Hp.GetValue(null) : 1300;
                     var wHm = fWidowHm?.GetValue(null) as HealthManager ?? widowCtrl.gameObject.GetComponent<HealthManager>();
                     var sHm = fSinnerHm?.GetValue(null) as HealthManager ?? sinnerCtrl.gameObject.GetComponent<HealthManager>();
@@ -7711,6 +8485,12 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Ensures BossRush and boss-arena entry completes reliably in <paramref name="targetSceneName"/>:
+        /// keeps <c>BossRush.Plugin.Instance</c> enabled, normalizes mod canvas scalers, enables/activates any pending
+        /// <see cref="FSMActivator"/> triggers, flushes <see cref="GameManager"/> scene-entry callbacks, lifts black-screen
+        /// faders (via <c>BossRushRun</c>, <c>BossBanner</c>, <c>UIManager</c>, and <c>GameCameras</c>), and returns hero control.
+        /// </summary>
         private static IEnumerator CoEnsureBossRushAndFinalJudgeArenaActive(string targetSceneName)
         {
             // Ensure BossRush.Plugin.Instance.enabled is true so BossRushRun.Tick() and Watchdog() always run
@@ -7730,6 +8510,7 @@ namespace SilksongMobileAPI
             }
             catch (System.Exception __apiEx_121) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4473", __apiEx_121); }
 
+            // Wait briefly for scene objects and mod canvases to spawn before checking activators.
             yield return new WaitForSeconds(0.55f);
             NormalizeModCanvasScalers();
 
@@ -7772,6 +8553,7 @@ namespace SilksongMobileAPI
             }
             catch (System.Exception __apiEx_123) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4515", __apiEx_123); }
 
+            // Allow time for normal scene transition fade-in; bail out if the player already left targetSceneName.
             yield return new WaitForSeconds(1.15f);
             curSc = SceneManager.GetActiveScene();
             if (!curSc.IsValid() || !string.Equals(curSc.name, targetSceneName, StringComparison.OrdinalIgnoreCase))
@@ -7795,6 +8577,7 @@ namespace SilksongMobileAPI
                     isBrActive = activeProp != null && (bool)activeProp.GetValue(null, null);
                 }
 
+                // Clear BossRush / vanilla screen faders in known boss-rush arenas or whenever BossRushRun.Active is true.
                 if (isBrActive ||
                     string.Equals(targetSceneName, "Coral_Judge_Arena", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(targetSceneName, "Coral_39", StringComparison.OrdinalIgnoreCase) ||
@@ -7819,6 +8602,7 @@ namespace SilksongMobileAPI
                         var setBlackMi = bannerType.GetMethod("SetBlack", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                         try { setBlackMi?.Invoke(null, new object[] { 0f }); } catch (System.Exception __apiEx_129) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4562", __apiEx_129); }
 
+                        // Force the BossBanner overlay image alpha to 0 in case FadeFromBlack/SetBlack did not execute.
                         var blackField = bannerType.GetField("_black", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
                                       ?? bannerType.GetField("_blackImage", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                         if (blackField?.GetValue(null) is UnityEngine.UI.Image blackImg && blackImg != null)
@@ -7827,6 +8611,7 @@ namespace SilksongMobileAPI
                         }
                     }
 
+                    // Trigger all standard game fade-in pathways and restore player input control.
                     try { gm?.FadeSceneIn(); } catch (System.Exception __apiEx_130) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4572", __apiEx_130); }
                     try { gm?.screenFader_fsm?.SendEvent("SCENE FADE IN"); } catch (System.Exception __apiEx_131) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4573", __apiEx_131); }
                     try { UIManager.instance?.BlankScreen(false); } catch (System.Exception __apiEx_132) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4574", __apiEx_132); }
@@ -7838,6 +8623,11 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_135) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4580", __apiEx_135); }
         }
 
+        /// <summary>
+        /// Coroutine for <c>NonStopHallsGauntlet.Plugin</c> that resets <c>PlayerData.instance.hang04Battle</c>
+        /// and re-arms any completed or inactive <see cref="BattleScene"/> triggers in <c>Hang_04</c>
+        /// so the endless gauntlet starts when the player enters the arena.
+        /// </summary>
         private static IEnumerator CoEnsureNonStopHallsGauntletReady()
         {
             if (HarmonyBridge.ResolveTypeRobust("NonStopHallsGauntlet.Plugin") == null)
@@ -7878,6 +8668,7 @@ namespace SilksongMobileAPI
                     if (bs == null || bs.gameObject == null) continue;
                     if (!string.Equals(bs.gameObject.scene.name, "Hang_04", StringComparison.OrdinalIgnoreCase)) continue;
 
+                    // Re-arm completed or deactivated BattleScene instances and re-enable their trigger colliders.
                     bool wasCompleted = fCompleted != null && fCompleted.GetValue(bs) is bool c && c;
                     if (wasCompleted || !bs.gameObject.activeSelf)
                     {
@@ -7896,6 +8687,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Coroutine ensuring Lace battle scene objects and FSMs are initialized and visible on Android.</summary>
         private static IEnumerator CoEnsureLaceBattleActive()
         {
             yield return new WaitForSeconds(0.35f);
@@ -7961,6 +8753,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Reads Pharloom's Glory's active room lighting/tint parameters via cached reflection.</summary>
         private static bool TryGetPharloomsGloryLightingState(out Color? heroLightColor, out Color? ambientColor, out float? ambientIntensity, out float? saturation)
         {
             heroLightColor = null;
@@ -7992,6 +8785,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Re-applies Pharloom's Glory custom room lighting after CustomSceneManager.SetLighting runs.</summary>
         public static void CustomSceneManager_SetLighting_Postfix()
         {
             try
@@ -8017,6 +8811,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_137) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4701", __apiEx_137); }
         }
 
+        /// <summary>Re-applies Pharloom's Glory saturation adjustments after CustomSceneManager.AdjustSaturation.</summary>
         public static void CustomSceneManager_AdjustSaturation_Postfix(CustomSceneManager __instance, ref float __result)
         {
             try
@@ -8031,6 +8826,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_138) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4715", __apiEx_138); }
         }
 
+        /// <summary>Re-applies Pharloom's Glory hero light color overrides after HeroLight.ApplyColor.</summary>
         public static void HeroLight_ApplyColor_Postfix(HeroLight __instance)
         {
             if (__instance == null) return;
@@ -8059,6 +8855,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_139) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4743", __apiEx_139); }
         }
 
+        /// <summary>Immediately applies Pharloom's Glory room lighting and hero light overrides in the active scene.</summary>
         public static void ApplyPharloomsGloryLightingImmediately()
         {
             try
@@ -8079,6 +8876,7 @@ namespace SilksongMobileAPI
         private static int _paLastAsmCount = -1;
         private static Assembly _lostAndChainedAssembly;
         private static int _lcLastAsmCount = -1;
+        /// <summary>Returns true if the Lost and Chained boss mod assembly is loaded.</summary>
         public static bool HasLostAndChained()
         {
             if (_lostAndChainedAssembly != null) return true;
@@ -8099,6 +8897,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Sets a PlayMaker FsmFloat field on a Lost and Chained FSM action via reflection.</summary>
         private static void LcSetActionFloatField(PlayMakerFSM fsm, string stateName, int actionIndex, string fieldName, float value)
         {
             if (fsm == null) return;
@@ -8116,6 +8915,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Recursively searches a Transform hierarchy by name for Lost and Chained boss parts.</summary>
         private static GameObject LcFindChildRecursive(Transform parent, string childName)
         {
             if (parent == null || string.IsNullOrEmpty(childName)) return null;
@@ -8165,6 +8965,7 @@ namespace SilksongMobileAPI
 
         private static LcHandFieldPatch[] _lcHandPatches;
 
+        /// <summary>Returns the cached table of Lost and Chained hand FSM field overrides.</summary>
         private static LcHandFieldPatch[] GetLcHandPatches()
         {
             if (_lcHandPatches != null) return _lcHandPatches;
@@ -8183,6 +8984,7 @@ namespace SilksongMobileAPI
             return list;
         }
 
+        /// <summary>Patches blade hitboxes and audio references on Lost and Chained's hand object.</summary>
         private static void LcPatchHandBladesAndAudio(object gmsMain, PlayMakerFSM handFSM)
         {
             if (gmsMain == null || handFSM == null) return;
@@ -8216,6 +9018,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Guards Lost and Chained's rubble dust emitter so it does not spawn invalid particles on mobile.</summary>
         private static void LcGateRubbleFieldDust(Transform bossScene)
         {
             if (bossScene == null) return;
@@ -8257,6 +9060,7 @@ namespace SilksongMobileAPI
                                 {
                                     Silksong.FsmUtil.FsmUtil.AddMethod(st, () =>
                                     {
+                    // Hide both full-column white dust quads immediately while field is Idle.
                                         if (dustGo != null) dustGo.SetActive(false);
                                         if (dustFgGo != null) dustFgGo.SetActive(false);
                                     }, false);
@@ -8283,6 +9087,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Disables temporary roar rubble objects once during Lost and Chained's arena setup.</summary>
         private static IEnumerator LcDisableTempRoarRubbleOnce(Transform bossScene)
         {
             // Runs right after GMSMain.Init() -> ModifyControlActions() -> Helper.CreateTempRoar() creates Temp Roar.
@@ -8331,6 +9136,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Safely applies Android-compatible FSM and hitbox patches to Lost and Chained's hand.</summary>
         public static void LostAndChained_PatchHandSafe(object gmsMain, PlayMakerFSM handFSM)
         {
             if (handFSM == null) return;
@@ -8356,6 +9162,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Returns true if the Pale Automaton boss mod assembly is loaded.</summary>
         public static bool HasPaleAutomaton()
         {
             if (_paleAutomatonAssembly != null) return true;
@@ -8379,6 +9186,7 @@ namespace SilksongMobileAPI
 
         private static Assembly _phantinelBossAssembly;
         private static int _fsLastAsmCount = -1;
+        /// <summary>Returns true if the Forsaken Sentinels (PhantinelBoss) mod assembly is loaded.</summary>
         public static bool HasPhantinelBoss()
         {
             if (_phantinelBossAssembly != null) return true;
@@ -8403,6 +9211,7 @@ namespace SilksongMobileAPI
 
         private static Assembly _aeternalEverwatcherAssembly;
         private static int _ewLastAsmCount = -1;
+        /// <summary>Returns true if the Aeternal Everwatcher boss mod assembly is loaded.</summary>
         public static bool HasAeternalEverwatcher()
         {
             if (_aeternalEverwatcherAssembly != null) return true;
@@ -8424,6 +9233,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Injects IRIS-extracted template prefabs into Aeternal Everwatcher's static fields.</summary>
         public static void SyncExtractedTemplatesIntoAeternalEverwatcher()
         {
             if (!HasAeternalEverwatcher()) return;
@@ -8489,6 +9299,7 @@ namespace SilksongMobileAPI
             "Jump Slash Launch", "Jump Slash Air", "Jump Slash New"
         };
 
+        /// <summary>Lazily resolves Aeternal Everwatcher's plugin and boss FSM fields via reflection.</summary>
         private static void EnsureAeternalEverwatcherFieldsResolved()
         {
             if (_aePluginTypeCache != null || !HasAeternalEverwatcher()) return;
@@ -8516,6 +9327,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_142) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L4921", __apiEx_142); }
         }
 
+        /// <summary>Checks whether Aeternal Everwatcher is currently in a parry-vulnerable FSM state.</summary>
         public static bool IsAeternalEverwatcherInParryableState(PlayMakerFSM ctrlFsm = null)
         {
             EnsureAeternalEverwatcherFieldsResolved();
@@ -8533,6 +9345,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Determines whether Aeternal Everwatcher's HP should remain locked against non-parry hits.</summary>
         public static bool ShouldAeternalEverwatcherKeepParryOnlyHpLock()
         {
             EnsureAeternalEverwatcherFieldsResolved();
@@ -8573,6 +9386,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Enforces Aeternal Everwatcher's parry-only damage rules when a HealthManager hit occurs.</summary>
         public static void EnforceAeternalEverwatcherParryOnlyOnHit(HealthManager hm)
         {
             if (hm == null || !HasAeternalEverwatcher()) return;
@@ -8601,6 +9415,7 @@ namespace SilksongMobileAPI
             public PlayMakerFSM BossCtrlFsm;
             private bool _strippedBlockedHitEvents;
 
+            /// <summary>Caches the boss HealthManager and PlayMakerFSM references on spawn.</summary>
             private void Awake()
             {
                 if (BossHm == null) BossHm = GetComponent<HealthManager>();
@@ -8616,16 +9431,19 @@ namespace SilksongMobileAPI
                 EnforceParryState();
             }
 
+            /// <summary>Re-checks parry-only HP lock whenever the boss takes damage.</summary>
             private void OnBossTookDamage()
             {
                 EnforceParryState();
             }
 
+            /// <summary>Enforces parry-only state and stripped transitions each frame.</summary>
             private void LateUpdate()
             {
                 EnforceParryState();
             }
 
+            /// <summary>Removes blocked-hit FSM transitions on Aeternal Everwatcher so parries register reliably.</summary>
             private void StripAllBlockedHitTransitionsIfNeeded()
             {
                 if (_strippedBlockedHitEvents || BossCtrlFsm == null || BossCtrlFsm.Fsm == null) return;
@@ -8660,6 +9478,7 @@ namespace SilksongMobileAPI
                 catch (System.Exception __apiEx_145) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5072", __apiEx_145); }
             }
 
+            /// <summary>Synchronizes Aeternal Everwatcher's parry guard state each LateUpdate.</summary>
             private void EnforceParryState()
             {
                 if (BossHm == null) BossHm = GetComponent<HealthManager>();
@@ -8677,6 +9496,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Coroutine verifying Aeternal Everwatcher's Coral_39 arena borders, terrain, and parry guard.</summary>
         public static IEnumerator CoEnsureAeternalEverwatcherArenaActive()
         {
             if (!HasAeternalEverwatcher()) yield break;
@@ -8766,6 +9586,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Safely disables the Watcher's Stun Control FSM after LateUpdate to avoid PlayMaker iteration errors.</summary>
         public static void SafeDisableWatcherStunControlFsm(UnityEngine.Object obj)
         {
             if (obj == null) return;
@@ -8795,6 +9616,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_153) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5201", __apiEx_153); }
         }
 
+        /// <summary>Deactivates a GameObject immediately and schedules deferred destruction after LateUpdate.</summary>
         public static void SafeDeactivateAndDestroyLater(UnityEngine.Object obj)
         {
             if (obj == null) return;
@@ -8826,6 +9648,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_154) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5212", __apiEx_154); }
         }
 
+        /// <summary>Coroutine disabling a PlayMakerFSM on the next frame after LateUpdate finishes.</summary>
         private static IEnumerator CoDeferredDisableFsmAfterLateUpdate(PlayMakerFSM fsm)
         {
             yield return new WaitForEndOfFrame();
@@ -8843,6 +9666,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_155) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5229", __apiEx_155); }
         }
 
+        /// <summary>Coroutine destroying a GameObject on the next frame after LateUpdate finishes.</summary>
         private static IEnumerator CoDeferredDestroyAfterLateUpdate(UnityEngine.Object obj)
         {
             yield return new WaitForEndOfFrame();
@@ -8873,6 +9697,7 @@ namespace SilksongMobileAPI
         private static Dictionary<string, List<string>> _cachedFullCatalogTransitiveDeps;
         private static FieldInfo _addrDataCatalogTransitiveDepsField;
 
+        /// <summary>Skips AssetHelper's slow BuildFastBundleDeps scan when IRIS has already prepopulated dependencies.</summary>
         public static bool SkipRedundantBuildFastBundleDeps_Prefix()
         {
             try
@@ -8887,6 +9712,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Removes already-cached scene extraction tasks from AssetHelper's pending task queue.</summary>
         private static void PruneRedundantAssetHelperTaskList(System.Collections.IList taskList)
         {
             if (taskList == null) return;
@@ -8901,6 +9727,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Pre-populates AssetHelper's catalog bundle dependency map from IRIS's indexed Android bundles.</summary>
         public static void PrepopulateAssetHelperCatalogBundleDeps(Assembly assetHelperAsm)
         {
             try
@@ -9047,6 +9874,7 @@ namespace SilksongMobileAPI
         }
 
         private static bool _finalJudgePrefabsRequested;
+        /// <summary>Ensures Final Judge boss prefabs are bound from the extracted template cache before fight start.</summary>
         public static void EnsureFinalJudgePrefabsReady()
         {
             if (_finalJudgePrefabsRequested) return;
@@ -9085,6 +9913,7 @@ namespace SilksongMobileAPI
 
         private static GameObject _cachedFinalJudgeOwner;
         private static GameObject[] _cachedFinalJudgeSpinObjects;
+        /// <summary>Stops lingering Final Judge spin particle/audio effects when the boss transitions or dies.</summary>
         public static void EnsureFinalJudgeSpinEffectsStopped(HutongGames.PlayMaker.FsmState state)
         {
             try
@@ -9137,6 +9966,7 @@ namespace SilksongMobileAPI
         }
 
         private static GameObject _fallbackBossDeathFinalHitGo;
+        /// <summary>Ensures the 'Boss Death FinalHit' template hierarchy exists before Pale Automaton spawns.</summary>
         public static void EnsurePaleAutomatonBossDeathFinalHitTemplate()
         {
             try
@@ -9159,6 +9989,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Prepares Arborium_11 scene objects and Black Thread States for Pale Automaton's arena.</summary>
         public static void PaleAutomaton_PrepareArborium11Objects(GameObject newParent)
         {
             try
@@ -9284,6 +10115,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_162) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5538", __apiEx_162); }
         }
 
+        /// <summary>Applies safe ±1000f Save Hero arena clamps and renderer bounds for Pale Automaton.</summary>
         public static void PaleAutomaton_SafeUpdateSaveHeroClamps()
         {
             if (!HasPaleAutomaton() || _paleAutomatonAssembly == null) return;
@@ -9337,6 +10169,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_163) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5559", __apiEx_163); }
         }
 
+        /// <summary>Assigns an extracted prefab template to a named static field on Final Judge.</summary>
         public static void AssignFinalJudgePrefabField(string fieldName, GameObject prefab)
         {
             try
@@ -9357,6 +10190,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_164) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5579", __apiEx_164); }
         }
 
+        /// <summary>Null-safe Android implementation of Aeternal Everwatcher's Coral_39 terrain border extension.</summary>
         public static void SafeAeternalEverwatcherModifyTerrain()
         {
             try
@@ -9541,6 +10375,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Binds IRIS-extracted templates into Pharloom's Glory's ManagedAsset fields.</summary>
         private static void SyncExtractedTemplatesIntoPharloomsGlory()
         {
             SyncExtractedTemplatesIntoAeternalEverwatcher();
@@ -9566,6 +10401,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_165) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5640", __apiEx_165); }
         }
 
+        /// <summary>Resolves the internal AsyncOperationHandle field on an AssetHelper ManagedAsset.</summary>
         private static FieldInfo GetManagedAssetHandleField(Type maType)
         {
             const BindingFlags FFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -9579,11 +10415,13 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Injects a pre-completed AsyncOperationHandle into a ManagedAsset via reflection.</summary>
         private static void SetManagedAssetCompletedHandle(object managedAsset, Type maType, GameObject tpl)
         {
             SetManagedAssetCompletedHandleTyped(managedAsset, maType, typeof(GameObject), tpl);
         }
 
+        /// <summary>Generic helper creating a completed Addressables handle wrapping an already-loaded asset.</summary>
         private static void SetManagedAssetCompletedHandleTyped(object managedAsset, Type maType, Type assetType, UnityEngine.Object assetObj)
         {
             if (managedAsset == null || assetObj == null || maType == null) return;
@@ -9616,6 +10454,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_166) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L5670", __apiEx_166); }
         }
 
+        /// <summary>Attempts to satisfy a ManagedAsset from IRIS's pre-extracted template cache without loading a scene.</summary>
         private static bool TryBindManagedAssetFromTemplateCache(object managedAsset, IDictionary templatesDict = null)
         {
             if (managedAsset == null) return false;
@@ -9842,12 +10681,14 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Validates and shader-repairs an asset loaded through AssetHelper's ManagedAsset pipeline.</summary>
         public static bool FilterLoadedManagedAsset(bool foundInDict, object managedAsset)
         {
             if (!foundInDict || managedAsset == null) return false;
             return TryBindManagedAssetFromTemplateCache(managedAsset);
         }
 
+        /// <summary>Triggers batched extraction and binding of Pharloom's Glory scene assets.</summary>
         public static void LoadPharloomsGloryAssets(object assetManager)
         {
             if (assetManager == null) return;
@@ -9890,6 +10731,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Coroutine performing additive scene extraction for Pharloom's Glory and companion boss mods.</summary>
         private static IEnumerator RunPharloomsGloryBatchExtractCoroutine(object assetManager)
         {
             // Wait until AssetHelper has finished indexing bundles, registered AndroidSceneResourceProvider,
@@ -10237,6 +11079,7 @@ namespace SilksongMobileAPI
                     var smInst = smInstField?.GetValue(null);
                     if (smInst != null)
                     {
+                // Pale Automaton exclusively fights in Arborium_11 (never Hang_17b or other Second Sentinel arenas).
                         var activeScene = SceneManager.GetActiveScene();
                         if (activeScene.IsValid() && IsCurrentSceneInCoral(activeScene.name))
                         {
@@ -10260,6 +11103,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_184) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L6193", __apiEx_184); }
         }
 
+        /// <summary>Bootstraps Pharloom's Glory asset references and audio aliases after plugin Awake completes.</summary>
         public static void TryBootstrapPharloomsGloryAfterAwake(Assembly asm)
         {
             if (asm == null) return;
@@ -10339,6 +11183,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Retrieves or synthesizes an AsyncOperationHandle for a ManagedAsset.</summary>
         public static AsyncOperationHandle<T> GetHandle<T>(object managedAsset) where T : UnityEngine.Object
         {
             if (managedAsset == null) return default;
@@ -10398,6 +11243,7 @@ namespace SilksongMobileAPI
         // BossRush Run History & Stats Mobile Compatibility (Fixes ValueTuple SIGSEGV)
         // =========================================================================
         private static Assembly _cachedBossRushAsm;
+        /// <summary>Returns the loaded BossRush mod Assembly if present.</summary>
         private static Assembly GetBossRushAssembly()
         {
             if (_cachedBossRushAsm != null) return _cachedBossRushAsm;
@@ -10412,6 +11258,7 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Reads a field or property from a BossRush UI page object via reflection.</summary>
         private static object GetPageMember(object obj, string memberName)
         {
             if (obj == null) return null;
@@ -10423,6 +11270,7 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Writes a field or property on a BossRush UI page object via reflection.</summary>
         private static void SetPageMember(object obj, string memberName, object value)
         {
             if (obj == null) return;
@@ -10433,6 +11281,7 @@ namespace SilksongMobileAPI
             if (p != null && p.CanWrite) { p.SetValue(obj, value, null); }
         }
 
+        /// <summary>Builds the BossRush run history dataset for Android-safe UI rendering.</summary>
         public static void BossRushHistoryBuild(object pageObj)
         {
             try
@@ -10511,6 +11360,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Draws the BossRush run history table in the in-game UI.</summary>
         public static void BossRushHistoryDraw(object pageObj, bool initial)
         {
             try
@@ -10707,6 +11557,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Aggregates overall BossRush completion and time statistics.</summary>
         public static void BossRushStatsBuildTotals(object pageObj, object bossPageObj)
         {
             try
@@ -10948,6 +11799,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Aggregates per-boss BossRush win/loss and best-time statistics.</summary>
         public static void BossRushStatsBuildBosses(object pageObj)
         {
             try
@@ -11023,6 +11875,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Renders the BossRush statistics table with Android-safe layout.</summary>
         public static void BossRushStatsDrawTable(object pageObj, bool initial)
         {
             try
@@ -11138,6 +11991,7 @@ namespace SilksongMobileAPI
         private static GameObject _bridgeTemplateContainerGo;
 
 
+        /// <summary>Creates or returns the DontDestroyOnLoad container holding extracted template prefabs.</summary>
         public static GameObject EnsureBridgeTemplateContainer()
         {
             if (_bridgeTemplateContainerGo != null) return _bridgeTemplateContainerGo;
@@ -11147,6 +12001,7 @@ namespace SilksongMobileAPI
             return _bridgeTemplateContainerGo;
         }
 
+        /// <summary>Builds a normalized scene+object cache key for extracted templates.</summary>
         public static string BuildSceneCacheKeySafe(string sceneName, string objPath)
         {
             if (string.IsNullOrEmpty(sceneName) || string.IsNullOrEmpty(objPath)) return string.Empty;
@@ -11162,6 +12017,7 @@ namespace SilksongMobileAPI
             return sceneName.Trim().ToLowerInvariant() + "::" + objPath.Trim().Replace('\\', '/').TrimStart('/');
         }
 
+        /// <summary>Finds a root or nested GameObject by path inside a specific Unity Scene.</summary>
         public static GameObject FindGameObjectInSceneSafe(Scene scene, string objPath)
         {
             if (!scene.IsValid() || string.IsNullOrEmpty(objPath)) return null;
@@ -11212,6 +12068,7 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Returns true for components (cameras, audio listeners, managers) that must be stripped from extracted templates.</summary>
         public static bool ShouldSkipComponentDuringSceneExtraction(Component comp)
         {
             if (comp == null) return false;
@@ -11251,6 +12108,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Prevents Awake/OnEnable side effects on temporary objects during background scene extraction.</summary>
         public static bool SceneExtractionLifecycleGuard_Prefix(Component __instance)
         {
             try
@@ -11274,6 +12132,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Installs core AssetHelper, Addressables, shader, and scene-extraction Harmony hooks.</summary>
         public static void InstallUniversalAssetHelperHooks()
         {
             EnsureRepackerMembersResolved();
@@ -11370,6 +12229,7 @@ namespace SilksongMobileAPI
 
         private static readonly Dictionary<Type, FieldInfo> _managedAssetAddressFieldCache = new Dictionary<Type, FieldInfo>();
 
+        /// <summary>Normalizes PC Addressables scene/asset keys to match Android catalog paths.</summary>
         public static string RewriteSceneAssetAddressKey(string str)
         {
             if (string.IsNullOrEmpty(str)) return str;
@@ -11383,6 +12243,7 @@ namespace SilksongMobileAPI
         private static readonly List<WeakReference> _allKnownManagedAssets = new List<WeakReference>();
         private static readonly List<WeakReference> _instantiatedManagedAssetObjects = new List<WeakReference>();
 
+        /// <summary>Ensures a ManagedAsset is bound from cache before a mod invokes Load().</summary>
         public static void EnsureManagedAssetBoundBeforeLoad(object managedAsset)
         {
             if (managedAsset == null) return;
@@ -11394,6 +12255,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_193) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L7285", __apiEx_193); }
         }
 
+        /// <summary>Safe wrapper invoking ManagedAsset.Load() (void overload) with cache fallback.</summary>
         public static void InvokeManagedAssetLoadVoid(object managedAsset)
         {
             if (managedAsset == null) return;
@@ -11418,6 +12280,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Safe wrapper invoking ManagedAsset.Load() with cache fallback and return value.</summary>
         public static AsyncOperationHandle<T> InvokeManagedAssetLoad<T>(object managedAsset) where T : UnityEngine.Object
         {
             if (managedAsset == null) return default;
@@ -11445,6 +12308,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Safely reads ManagedAsset.IsLoaded without throwing on unbound handles.</summary>
         public static bool GetManagedAssetIsLoaded(object managedAsset)
         {
             if (managedAsset == null) return false;
@@ -11477,6 +12341,7 @@ namespace SilksongMobileAPI
 
         private static readonly Dictionary<string, GameObject> _harvestedPoolPrefabs = new Dictionary<string, GameObject>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>Re-enables components on a newly instantiated clone of an extracted template.</summary>
         private static void RestoreTemplateComponentsEnabled(GameObject root)
         {
             if (root == null) return;
@@ -11504,6 +12369,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_rest) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "RestoreTemplateComponentsEnabled", __apiEx_rest); }
         }
 
+        /// <summary>Collects and registers PersonalObjectPool prefab entries from an extracted boss hierarchy.</summary>
         private static void HarvestPersonalObjectPoolsFromHierarchy(GameObject root)
         {
             if (root == null) return;
@@ -11531,11 +12397,13 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_harv) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "HarvestPersonalObjectPoolsFromHierarchy", __apiEx_harv); }
         }
 
+        /// <summary>Post-instantiation hook that repairs shaders, restores components, and harvests pools on clones.</summary>
         public static void OnManagedAssetInstantiated(object instance)
         {
             if (!(instance is GameObject go) || go == null) return;
             try
             {
+                // 1. Clean up any lingering instantiated ManagedAsset GameObjects whose scene is no longer loaded
                 lock (_instantiatedManagedAssetObjects)
                 {
                     _instantiatedManagedAssetObjects.Add(new WeakReference(go));
@@ -11559,6 +12427,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_195) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L7311", __apiEx_195); }
         }
 
+        /// <summary>Returns true if a scene was loaded solely for background template extraction.</summary>
         private static bool IsKnownExtractionOnlyScene(string sceneName)
         {
             if (string.IsNullOrEmpty(sceneName)) return false;
@@ -11575,6 +12444,7 @@ namespace SilksongMobileAPI
                    string.Equals(sceneName, "Ant_04", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>Destroys leftover Bone Thumper clones that can leak across scene transitions.</summary>
         private static void CleanupStrayBoneThumperClones()
         {
             try
@@ -11594,6 +12464,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_196) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L7344", __apiEx_196); }
         }
 
+        /// <summary>Unloads lingering extraction scenes and stray mod objects to reclaim mobile RAM.</summary>
         public static void CleanupLingeringExtractionScenesAndModObjects(string currentSceneName)
         {
             if (string.IsNullOrEmpty(currentSceneName)) return;
@@ -11676,6 +12547,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_199) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L7426", __apiEx_199); }
         }
 
+        /// <summary>Null-safe wrapper around UnityEngine.Object.DestroyImmediate for cleanup paths.</summary>
         public static void SafeDestroyImmediateUnityObject(UnityEngine.Object obj)
         {
             if (obj == null) return;
@@ -11760,6 +12632,9 @@ namespace SilksongMobileAPI
         private static FieldInfo _bmSpritePropTinkBoxField;
         private static PropertyInfo _bmSpritePropTurnedProp;
 
+        /// <summary>
+    /// Tracks active turn-around interpolation state for Bonemaster sprite props.
+    /// </summary>
         private sealed class BmSpritePropTurnState
         {
             public readonly Queue<Tuple<float, float, Func<float, float>>> Turns = new Queue<Tuple<float, float, Func<float, float>>>();
@@ -11772,6 +12647,7 @@ namespace SilksongMobileAPI
         }
         private static readonly Dictionary<int, BmSpritePropTurnState> _bmSpritePropTurnStates = new Dictionary<int, BmSpritePropTurnState>();
 
+        /// <summary>Initiates a sprite-prop turn-around animation for Bonemaster.</summary>
         public static void BonemasterSpritePropTurn(object spriteProp, float to, float seconds, Func<float, float> ease)
         {
             if (spriteProp == null) return;
@@ -11788,6 +12664,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Advances a Bonemaster sprite-prop turn interpolation step.</summary>
         public static void BonemasterSpritePropStepTurn(object spriteProp)
         {
             if (spriteProp == null || _bmSpritePropTurnStates.Count == 0) return;
@@ -11832,6 +12709,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Applies or toggles outline rendering on a Bonemaster sprite prop.</summary>
         public static Vector2[] BonemasterSpritePropOutline(Sprite s, float inset)
         {
             if (s == null) return Array.Empty<Vector2>();
@@ -11854,6 +12732,7 @@ namespace SilksongMobileAPI
             return pts;
         }
 
+        /// <summary>Shows or hides a Bonemaster sprite prop with proper renderer state.</summary>
         public static void BonemasterSpritePropShow(object spriteProp, Sprite s)
         {
             if (spriteProp == null || s == null) return;
@@ -11897,6 +12776,7 @@ namespace SilksongMobileAPI
         private static Sprite _lensCloudGrimeSprite;
         private static Sprite _lensCloudPuffClusterSprite;
 
+        /// <summary>Loads and caches sprite frames used by Bonemaster's lens-cloud attack.</summary>
         private static void EnsureLensCloudSprites()
         {
             if (_lensCloudSolidSprite == null)
@@ -11997,6 +12877,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Destroys all active Bonemaster lens-cloud projectile instances.</summary>
         public static void BonemasterLensCloudClearAll()
         {
             if (_activeLensCloudGo != null)
@@ -12006,6 +12887,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Spawns and launches a Bonemaster lens-cloud projectile.</summary>
         public static void BonemasterLensCloudThrow(object specObj, GameObject owner)
         {
             if (specObj == null) return;
@@ -12066,6 +12948,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+    /// Drives animated projectile movement and sprite frames for Bonemaster's thrown lens-cloud effect.
+    /// </summary>
         public sealed class BonemasterLensCloudBehaviour : MonoBehaviour
         {
             private Camera _cam;
@@ -12099,6 +12984,7 @@ namespace SilksongMobileAPI
             private SpriteRenderer _cloudSrA;
             private SpriteRenderer _cloudSrB;
 
+            /// <summary>Initializes velocity, lifetime, and sprite frames for a thrown Bonemaster lens cloud.</summary>
             public void Init(
                 Camera cam, GameObject owner, Transform centre, float centreFollow,
                 Color tint, string grimeName, Color grimeTint, float grimeOpacity,
@@ -12218,6 +13104,7 @@ namespace SilksongMobileAPI
                 ApplyFrame(0f);
             }
 
+            /// <summary>Computes the local center offset for a BonemasterLensCloudBehaviour sprite.</summary>
             private Vector3 ComputeCentreLocalPos()
             {
                 if (_centre == null || _cam == null)
@@ -12226,6 +13113,7 @@ namespace SilksongMobileAPI
                 return new Vector3((Mathf.Clamp01(vp.x) - 0.5f) * _width, (Mathf.Clamp01(vp.y) - 0.5f) * _height, _depth);
             }
 
+            /// <summary>Advances lens-cloud movement, frame animation, and lifetime expiration.</summary>
             private void LateUpdate()
             {
                 if (_cam == null || (_owner != null && !_owner.activeInHierarchy))
@@ -12246,6 +13134,7 @@ namespace SilksongMobileAPI
                 ApplyFrame(age);
             }
 
+            /// <summary>Applies the current animation frame sprite and transform to a BonemasterLensCloudBehaviour.</summary>
             private void ApplyFrame(float age)
             {
                 // Blink flash
@@ -12325,6 +13214,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            /// <summary>Destroys a BonemasterLensCloudBehaviour and all of its child renderers.</summary>
             private void DestroySelfAndChildren()
             {
                 if (_grimeSr != null) { Destroy(_grimeSr.gameObject); _grimeSr = null; }
@@ -12333,6 +13223,7 @@ namespace SilksongMobileAPI
                 Destroy(gameObject);
             }
 
+            /// <summary>Unregisters this lens cloud instance from the active Bonemaster cloud list.</summary>
             private void OnDestroy()
             {
                 if (_grimeSr != null) { Destroy(_grimeSr.gameObject); _grimeSr = null; }
@@ -12341,6 +13232,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Repairs shaders and missing components on a ManagedAsset scene object in place.</summary>
         public static void FixManagedSceneAssetInPlace(object obj)
         {
             if (obj == null) return;
@@ -12386,6 +13278,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_208) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L7609", __apiEx_208); }
         }
 
+        /// <summary>Repairs a ManagedAsset by object reference or Addressables key.</summary>
         public static object FixManagedSceneAssetOrKey(object obj)
         {
             if (obj == null) return null;
@@ -12406,6 +13299,7 @@ namespace SilksongMobileAPI
             return obj;
         }
 
+        /// <summary>Indexes all built-in and loaded Android shaders by name once for fast fallback lookup.</summary>
         private static void EnsureNativeShadersIndexed()
         {
             if (_nativeShadersIndexed && _nativeShaderCache.Count > 4) return;
@@ -12428,6 +13322,7 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_210) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L7651", __apiEx_210); }
         }
 
+        /// <summary>Finds the closest supported native Android shader matching a requested shader name.</summary>
         private static Shader FindNativeAndroidShader(string shaderName)
         {
             EnsureNativeShadersIndexed();
@@ -12446,6 +13341,7 @@ namespace SilksongMobileAPI
             return Shader.Find("Sprites/Default") ?? Shader.Find("UI/Default");
         }
 
+        /// <summary>Reassigns a Material's shader if its current shader is null or unsupported on Android.</summary>
         public static void FixMaterialShaderIfUnsupported(Material mat)
         {
             if (mat == null) return;
@@ -12480,11 +13376,14 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_214) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "L7703", __apiEx_214); }
         }
 
+        /// <summary>Recursively scans a GameObject or Material hierarchy and repairs unsupported shaders.</summary>
         public static void FixCustomAssetShaders(GameObject root)
         {
             if (root == null) return;
             try
             {
+                // Only pin GPU/RAM assets (Materials, Shaders, Textures, Meshes, Sprites).
+                // NEVER call DontDestroyOnLoad on GameObjects or Components!
                 foreach (var r in root.GetComponentsInChildren<Renderer>(true))
                 {
                     if (r == null) continue;
@@ -12518,6 +13417,7 @@ namespace SilksongMobileAPI
         private static Type _ssHallType;
         private static FieldInfo _ssHallActiveFi;
 
+        /// <summary>Culture-safe TitleCase helper avoiding Android ICU/globalization edge cases.</summary>
         public static string TextInfoToTitleCaseSafe(System.Globalization.TextInfo ti, string str)
         {
             if (string.IsNullOrEmpty(str)) return str;
@@ -12546,6 +13446,7 @@ namespace SilksongMobileAPI
             return new string(chars);
         }
 
+        /// <summary>Lazily resolves HkCore and HkBossLoader types and members via reflection.</summary>
         private static void EnsureHkCoreTypesResolved()
         {
             if (_hkScenesType != null && _hkPlayerDataOverlayType != null) return;
@@ -12584,6 +13485,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Bridges HkBossLoader statue completion status lookups into Silksong's PlayerData.</summary>
         public static void HkBossLoaderGetStatusRecordIntPostfix(string key, ref int __result)
         {
             try
@@ -12608,6 +13510,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Initializes HkBossLoader Godseeker/Godhome state cleanly on Android.</summary>
         public static void HkBossLoaderGodseekerInitBridge(object harmonyObj)
         {
             try
@@ -12675,6 +13578,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Returns true when HkCore's infinite/free tool refill mode is active in Godhome.</summary>
         private static bool IsHkToolRefillsActive()
         {
             try
@@ -12690,22 +13594,26 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Reports sufficient currency for tool refills while inside HK1 Godhome scenes.</summary>
         public static void HkToolRefillsGetCurrencyAmountPostfix(ref int __result)
         {
             if (IsHkToolRefillsActive() && __result < 9999)
                 __result = 9999;
         }
 
+        /// <summary>Prevents currency deduction during HK1 Godhome tool refills.</summary>
         public static bool HkToolRefillsTakeCurrencyPrefix()
         {
             return !IsHkToolRefillsActive();
         }
 
+        /// <summary>Prevents liquid/charge deduction during HK1 Godhome tool refills.</summary>
         public static bool HkToolRefillsTakeLiquidPrefix()
         {
             return !IsHkToolRefillsActive();
         }
 
+        /// <summary>Installs HkCore tool-refill Harmony hooks on Android.</summary>
         public static void HkCoreToolRefillsInitBridge(object harmonyObj)
         {
             try
@@ -12759,6 +13667,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Bridges HK1 PlayerData reads/writes into Silksong's PlayerData overlay.</summary>
         public static bool HkCorePlayerDataInHkCodeBridge()
         {
             try
@@ -12804,6 +13713,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Synchronizes HkCore's runtime overlay fields back into Silksong's PlayerData.</summary>
         public static void HkCoreSyncOverlayToPlayerData()
         {
             try
@@ -12845,6 +13755,7 @@ namespace SilksongMobileAPI
         private static bool _hkCoreSceneProviderWrapped;
         private static MethodInfo _hkScenesLoadScenePrefixMi;
 
+        /// <summary>Registers the custom Addressables scene locator and provider for HkCore scenes.</summary>
         public static void EnsureHkCoreAddressablesSceneBridgeRegistered()
         {
             if (_hkCoreSceneLocatorRegistered && _hkCoreSceneProviderWrapped) return;
@@ -12925,6 +13836,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Returns true if an Addressables scene key belongs to Hollow Knight (HkCore).</summary>
         internal static bool IsHkCoreSceneKey(object key, out string normalizedSceneName)
         {
             normalizedSceneName = null;
@@ -12946,6 +13858,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Delegates HK1 scene loading to HkCore's bundle loader before Addressables executes.</summary>
         internal static bool TryInvokeHkCoreLoadScenePrefix(object key, LoadSceneMode loadMode, bool activateOnLoad, int priority, out AsyncOperationHandle<SceneInstance> resultHandle)
         {
             resultHandle = default;
@@ -13014,6 +13927,7 @@ namespace SilksongMobileAPI
             public IEnumerable<object> Keys => Array.Empty<object>();
             public IEnumerable<IResourceLocation> AllLocations => Array.Empty<IResourceLocation>();
 
+            /// <summary>Resolves HK1 scene keys into custom ResourceLocation entries for HkCoreAddressablesSceneProvider.</summary>
             public bool Locate(object key, Type type, out IList<IResourceLocation> locations)
             {
                 locations = null;
@@ -13040,20 +13954,25 @@ namespace SilksongMobileAPI
             public string ProviderId => "IRIS.HkCoreSceneProvider";
             public ProviderBehaviourFlags BehaviourFlags => ProviderBehaviourFlags.None;
 
+            /// <summary>Returns typeof(SceneInstance) as the default provided resource type.</summary>
             public Type GetDefaultType(IResourceLocation location) => typeof(SceneInstance);
 
+            /// <summary>Returns true when requested to provide a SceneInstance for an HK1 scene.</summary>
             public bool CanProvide(Type t, IResourceLocation location)
             {
                 return t == typeof(SceneInstance) && location != null && location.ProviderId == "IRIS.HkCoreSceneProvider";
             }
 
+            /// <summary>Generic IResourceProvider.Provide stub (unused; scene loads route through ProvideScene).</summary>
             public void Provide(ProvideHandle provideHandle)
             {
                 provideHandle.Complete<object>(null, false, new NotSupportedException("Use ProvideScene for HkCore scenes."));
             }
 
+            /// <summary>Generic IResourceProvider.Release stub.</summary>
             public void Release(IResourceLocation location, object asset) { }
 
+            /// <summary>Loads an HK1 scene via HkCore and completes the Addressables ProvideHandle.</summary>
             public AsyncOperationHandle<SceneInstance> ProvideScene(UnityEngine.ResourceManagement.ResourceManager resourceManager, IResourceLocation location, LoadSceneMode loadMode, bool activateOnLoad, int priority)
             {
                 if (location != null && location.ProviderId == "IRIS.HkCoreSceneProvider" &&
@@ -13062,6 +13981,7 @@ namespace SilksongMobileAPI
                 return _fallback.ProvideScene(resourceManager, location, loadMode, activateOnLoad, priority);
             }
 
+            /// <summary>Loads an HK1 scene via HkCore and completes the Addressables ProvideHandle.</summary>
             public AsyncOperationHandle<SceneInstance> ProvideScene(UnityEngine.ResourceManagement.ResourceManager resourceManager, IResourceLocation location, LoadSceneParameters loadSceneParameters, bool activateOnLoad, int priority)
             {
                 if (location != null && location.ProviderId == "IRIS.HkCoreSceneProvider" &&
@@ -13078,6 +13998,7 @@ namespace SilksongMobileAPI
                 return _fallback.ProvideScene(resourceManager, location, loadSceneParameters, releaseMode, activateOnLoad, priority);
             }
 
+            /// <summary>Unloads an HK1 scene asynchronously and completes the Addressables release handle.</summary>
             public AsyncOperationHandle<SceneInstance> ReleaseScene(UnityEngine.ResourceManagement.ResourceManager resourceManager, AsyncOperationHandle<SceneInstance> sceneLoadHandle)
             {
                 return _fallback.ReleaseScene(resourceManager, sceneLoadHandle);
@@ -13157,12 +14078,14 @@ namespace SilksongMobileAPI
             throw new KeyNotFoundException($"Key '{key}' was not present in dictionary.");
         }
 
+        /// <summary>IL2CPP-safe helper retrieving keys from a Dictionary<string, (string, string)>.</summary>
         public static IEnumerable<string> SafeDictGetKeys_Str_VT2StrStr(object dict)
         {
             var map = GetSafeStringDictMirror(dict);
             return map != null ? (IEnumerable<string>)new List<string>(map.Keys) : Array.Empty<string>();
         }
 
+        /// <summary>IL2CPP-safe TryGetValue helper for Dictionary<string, (string[], string[])>.</summary>
         public static bool SafeDictTryGet_Str_VT2StrArrStrArr(object dict, string key, out ValueTuple<string[], string[]> value)
         {
             var map = GetSafeStringDictMirror(dict);
@@ -13183,6 +14106,7 @@ namespace SilksongMobileAPI
             throw new KeyNotFoundException($"Key '{key}' was not present in dictionary.");
         }
 
+        /// <summary>IL2CPP-safe ContainsKey helper for Dictionary<string, (string, int)>.</summary>
         public static bool SafeDictContainsKey_Str_VT2StrInt(object dict, string key)
         {
             var map = GetSafeStringDictMirror(dict);
@@ -13202,6 +14126,7 @@ namespace SilksongMobileAPI
 
         private static bool _loggedHkDownscaleError;
 
+        /// <summary>Returns true if a TextureFormat is already hardware-compressed for Android GPUs (ASTC/ETC2).</summary>
         private static bool IsHardwareAndroidCompressedFormat(TextureFormat fmt)
         {
             int id = (int)fmt;
@@ -13209,6 +14134,7 @@ namespace SilksongMobileAPI
             return (id >= 48 && id <= 59) || id == 34 || id == 45 || id == 46 || id == 47;
         }
 
+        /// <summary>Creates a bilinearly downscaled GPU/CPU copy of an oversized Texture2D.</summary>
         private static Texture2D CreateDownscaledCopy(Texture2D srcTex, int maxDim, bool use16Bit, out long savedBytes)
         {
             savedBytes = 0;
@@ -13292,6 +14218,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+    /// Queued texture downscale work item processed incrementally across frames to stay within mobile VRAM budgets.
+    /// </summary>
         private struct HkTexDownscaleJob
         {
             public Texture2D Tex;
@@ -13300,6 +14229,7 @@ namespace SilksongMobileAPI
             public bool IsBossTex;
         }
 
+        /// <summary>Queues oversized HK1 scene textures for budgeted downscaling to prevent OOM crashes.</summary>
         public static void DownscaleOversizedHkSceneTextures(Scene scene)
         {
             if (!scene.IsValid() || !scene.isLoaded) return;
@@ -13310,6 +14240,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Coroutine downscaling queued HK1 scene textures across frames without hitching.</summary>
         private static IEnumerator CoDownscaleHkSceneTexturesBudgeted(Scene scene, int token)
         {
             string sceneName = scene.IsValid() ? scene.name : "<invalid>";
@@ -13513,6 +14444,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Restores Hornet's Rigidbody2D gravity, velocity, and collision state when entering or leaving HK1 scenes.</summary>
         public static void RestoreHornetPhysicsAndGravitySafe(string reason, bool forceClearVelocity)
         {
             try
@@ -13560,6 +14492,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Re-enables Hornet's audio sources and mixer routing inside HK1 scenes.</summary>
         private static void RestoreHkSceneHornetAudioSafe(string sceneName)
         {
             try
@@ -13619,6 +14552,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Coroutine restoring Hornet's physics, camera, and audio after an HK1 scene transition.</summary>
         private static IEnumerator CoRestoreHkSceneHornetAndAudio(string sceneName, int token)
         {
             yield return new WaitForSeconds(0.35f);
@@ -13694,6 +14628,7 @@ namespace SilksongMobileAPI
                 }
                 else
                 {
+                        // Give Pause/Atmos/Init/Text. a brief moment to reach Greet, then advance cleanly
                     yield return new WaitForSeconds(2.5f);
                     if (token != _hkAudioRestoreToken) yield break;
                     if (!string.Equals(SceneManager.GetActiveScene().name, "GG_Boss_Door_Entrance", StringComparison.OrdinalIgnoreCase)) yield break;
@@ -13847,6 +14782,7 @@ namespace SilksongMobileAPI
             catch { return null; }
         }
 
+        /// <summary>Coroutine unloading finished HK1 boss bundles after scene load to reclaim Android RAM.</summary>
         private static IEnumerator CoUnloadFinishedHkBossesAfterLoad(string currentSceneName, int token)
         {
             // Wait briefly if a scene transition is still finishing so we only unload AFTER the new boss has completely loaded.
@@ -13970,6 +14906,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Finds the active scene's ConversationControl object for dialogue/roar safety checks.</summary>
         private static PlayMakerFSM FindConversationControlInActiveScene()
         {
             try
@@ -13994,6 +14931,7 @@ namespace SilksongMobileAPI
             return null;
         }
 
+        /// <summary>Ensures Hornet's Roar FSM object variable is populated to avoid NREs during HK1 boss roars.</summary>
         private static void EnsureHornetRoarObjectVariableSafe()
         {
             try
@@ -14020,6 +14958,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Disables HK1 'Enviro Region' footstep FSMs that trigger SIGABRT in libil2cpp.so on Android.</summary>
         private static void DisableCrashingHkEnviroRegionFsms(Scene scene)
         {
             try
@@ -14055,6 +14994,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Guards EnviroRegionListener.Refresh inside HK1 scenes to prevent native crashes.</summary>
         public static bool HkEnviroRegionListener_Refresh_SafePrefix(EnviroRegionListener __instance)
         {
             try
@@ -14083,6 +15023,7 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>Guards SurfaceWaterRegion.SetSpawnedColors against null renderers in HK1 scenes.</summary>
         public static bool HkSurfaceWaterRegion_SetSpawnedColors_SafePrefix(object __instance)
         {
             try
@@ -14094,6 +15035,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Installs HK1 scene-load memory, texture downscaling, and Enviro Region crash guards.</summary>
         public static void EnsureHkMemoryGuardInstalled()
         {
             if (_hkSceneMemHooked) return;
@@ -14177,6 +15119,7 @@ namespace SilksongMobileAPI
 
         private static PlayerData _hkToolsUnlockedForPd;
 
+        /// <summary>Ensures required traversal/combat tools are available in PlayerData for HK1 Godhome fights.</summary>
         public static void EnsureHkCoreToolsUnlockedInPlayerData()
         {
             try
@@ -14284,6 +15227,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Triggers controlled asset/GC cleanup before heavy HK1 scene transitions.</summary>
         public static void TrimMemoryForHkTransition(string targetScene)
         {
             try
@@ -14303,6 +15247,7 @@ namespace SilksongMobileAPI
         private static FieldInfo _bcuiOnCancelFi;
         private static FieldInfo _bcuiOnLevelSelectedFi;
 
+        /// <summary>Installs the BossChallengeUI.LoadBoss hook for Godhome Hall of Gods statue fights.</summary>
         public static void EnsureHkCoreBossChallengeHookInstalled()
         {
             if (_hkBossChallengeHookInstalled) return;
@@ -14327,6 +15272,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Intercepts Hall of Gods statue launches to track statue state, bindings, and clean return.</summary>
         public static bool BossChallengeUI_LoadBoss_Prefix(BossChallengeUI __instance, int level, bool doHideAnim)
         {
             try
@@ -14345,6 +15291,7 @@ namespace SilksongMobileAPI
                     return true;
 
                 EnsureHkCoreAddressablesSceneBridgeRegistered();
+            // Await async texture/bundle unload BEFORE allocating the next HK1 boss scene (prevents OOM kill on 6 GB phones like Pure Vessel after Grimm)
                 TrimMemoryForHkTransition(sceneName);
                 StaticVariableList.SetValue("bossSceneToLoad", sceneName, 0);
                 _bcuiOnCancelFi?.SetValue(__instance, null);
@@ -14423,6 +15370,7 @@ namespace SilksongMobileAPI
 
         private static int _statueFightWatchdogToken;
 
+        /// <summary>Returns true if a scene name is a Godhome hub (GG_Atrium, GG_Workshop, GG_Atrium_Roof).</summary>
         private static bool IsGodhomeHubScene(string sceneName)
         {
             if (string.IsNullOrEmpty(sceneName)) return false;
@@ -14431,6 +15379,7 @@ namespace SilksongMobileAPI
                    string.Equals(sceneName, "GG_Atrium_Roof", StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>Fallback coroutine returning Hornet to GG_Workshop if a statue boss's dream-return stalls.</summary>
         private static IEnumerator CoEnsureStatueDreamReturnFallback(string bossSceneName, string returnGate, int token)
         {
             yield return new WaitForSecondsRealtime(3.5f);
@@ -14453,6 +15402,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Monitors an active Hall of Gods statue boss fight and triggers clean return on boss death.</summary>
         private static IEnumerator CoWatchStatueBossEnd(string bossSceneName, string returnGate, int token)
         {
             // Wait up to 20s for bossSceneName to become active
@@ -14561,6 +15511,7 @@ namespace SilksongMobileAPI
         public static bool HkBindTools;
         public static bool HkBindSilk;
 
+        /// <summary>Reads the active Pantheon/Godhome challenge bindings selected by the player.</summary>
         private static BossSequenceController.ChallengeBindings GetSelectedChallengeBindings()
         {
             var b = BossSequenceController.ChallengeBindings.None;
@@ -14577,6 +15528,7 @@ namespace SilksongMobileAPI
         private static int _savedBindSilkMax;
         private static int _savedBindNailUpgrades;
 
+        /// <summary>Applies Nail/Shell/Tools/Silk bindings when launching a direct HK1 boss or Pantheon.</summary>
         private static void ApplyDirectHkBindingsIfAny()
         {
             try
@@ -14619,6 +15571,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Restores Hornet's normal stats and equipment after a bound HK1 boss or Pantheon ends.</summary>
         private static void RestoreDirectHkBindings()
         {
             try
@@ -14647,6 +15600,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Saves Hornet's current Silksong bench respawn scene and marker before entering HK1.</summary>
         private static void CapturePlayerBenchIfOutsideHk()
         {
             var pd = PlayerData.instance;
@@ -14670,6 +15624,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Restores the saved Silksong bench respawn point back into PlayerData.</summary>
         private static void RestoreSavedBenchToPlayerData()
         {
             var pd = PlayerData.instance;
@@ -14686,6 +15641,7 @@ namespace SilksongMobileAPI
 
         private static float _directHkBenchReturnUntilRealtime;
 
+        /// <summary>Installs respawn, scene-transition, and Godhome bench persistence hooks for direct HK1 fights.</summary>
         public static void EnsureDirectHkBenchReturnHookInstalled()
         {
             if (_directHkBenchHookInstalled) return;
@@ -14753,6 +15709,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Persists a Godhome hub bench respawn point when AllowGodhomeBenchRespawn is enabled.</summary>
         private static void PersistGodhomeBenchIfAllowed(PlayerData pd, string sceneName, string markerName, int respawnType)
         {
             if (pd == null || _directHkSessionActive) return;
@@ -14767,6 +15724,7 @@ namespace SilksongMobileAPI
             SilksongMobileAPIPlugin.LogDiagnosticInfo($"[GodhomeBench] Persisted Godhome hub bench respawn -> scene='{pd.respawnScene}', marker='{pd.respawnMarkerName}', type={pd.respawnType}.");
         }
 
+        /// <summary>Hooks PlayerData bench marker updates to support optional Godhome bench persistence.</summary>
         public static bool GodhomeBench_SetBenchRespawnMarker_Prefix(PlayerData __instance, RespawnMarker spawnMarker, string sceneName, int spawnType)
         {
             try
@@ -14778,18 +15736,21 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Hooks SetBenchRespawn(string, bool) for Godhome bench persistence.</summary>
         public static bool GodhomeBench_SetBenchRespawnStrBool_Prefix(PlayerData __instance, string spawnMarker, string sceneName, bool facingRight)
         {
             try { PersistGodhomeBenchIfAllowed(__instance, sceneName, spawnMarker, 1); } catch { }
             return true;
         }
 
+        /// <summary>Hooks SetBenchRespawn(string, int, bool) for Godhome bench persistence.</summary>
         public static bool GodhomeBench_SetBenchRespawnStrIntBool_Prefix(PlayerData __instance, string spawnMarker, string sceneName, int spawnType, bool facingRight)
         {
             try { PersistGodhomeBenchIfAllowed(__instance, sceneName, spawnMarker, spawnType); } catch { }
             return true;
         }
 
+        /// <summary>Hooks SetDeathRespawnSimple for Godhome bench persistence.</summary>
         public static bool GodhomeBench_SetDeathRespawnSimple_Prefix(GameManager __instance, string respawnMarkerName, int respawnType, bool respawnFacingRight)
         {
             try
@@ -14804,6 +15765,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Ensures valid respawn bench metadata is saved before GameManager.SaveGame writes to disk.</summary>
         public static bool GodhomeBench_SaveGame_Prefix(GameManager __instance, int saveSlot, Action<bool> ogCallback, bool withAutoSave, AutoSaveName autoSaveName)
         {
             try
@@ -14825,6 +15787,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Diagnostic hook logging inventory open/close transitions inside Godhome.</summary>
         public static bool GodhomeInvDiag_SetIsInventoryOpen_Prefix(GameManager __instance, bool value)
         {
             try
@@ -14841,6 +15804,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Diagnostic hook guarding inventory pane lookups inside Godhome.</summary>
         public static bool GodhomeInvDiag_GetPane_Prefix(InventoryPaneList __instance, InventoryPaneList.PaneTypes paneTypes)
         {
             try
@@ -14857,6 +15821,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Routes death respawns from direct HK1 fights back to the saved bench or Pantheon door.</summary>
         public static bool DirectHk_ReadyForRespawn_Prefix(GameManager __instance, bool isFirstLevelForPlayer)
         {
             try
@@ -14877,6 +15842,7 @@ namespace SilksongMobileAPI
                 {
                     RestoreSavedBenchToPlayerData();
                     RestoreDirectHkBindings();
+                // Ensure statue fights never inherit a stale direct-journal session flag
                     _directHkSessionActive = false;
                     _activePantheonScenes = null;
                     _activePantheonIndex = -1;
@@ -14921,6 +15887,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Intercepts HK1 exit/death scene transitions to return cleanly to Silksong with memory cleanup.</summary>
         public static bool DirectHk_BeginSceneTransition_Prefix(GameManager __instance, GameManager.SceneLoadInfo info)
         {
             try
@@ -15034,6 +16001,7 @@ namespace SilksongMobileAPI
         public static bool IsDirectHkSessionActive => _directHkSessionActive;
         private static int _directHkFightToken;
 
+        /// <summary>Intercepts Dream Return transitions from direct HK1 fights to advance Pantheons or return to bench.</summary>
         public static bool DirectHk_DoDreamReturn_Prefix(BossSceneController __instance)
         {
             try
@@ -15047,6 +16015,7 @@ namespace SilksongMobileAPI
             return true;
         }
 
+        /// <summary>Immediately transitions Hornet back to her saved Silksong bench from a direct HK1 fight.</summary>
         public static void ReturnToSavedBenchFromDirectHk()
         {
             try
@@ -15072,6 +16041,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Advances to the next boss in an active Pantheon (with midpoint heal) or returns to bench on completion.</summary>
         private static void AdvanceDirectHkPantheonOrReturnToBench()
         {
             try
@@ -15101,15 +16071,18 @@ namespace SilksongMobileAPI
 
         private static float _lastPantheonSkipRealtime = -10f;
 
+        /// <summary>Returns the UI label for the Mod Console's 'Skip Current Pantheon Boss' button.</summary>
         public static string GetPantheonSkipButtonLabel()
         {
             try
             {
+                // Path A: Journal / direct-launched Pantheon
                 if (_directHkSessionActive && _activePantheonScenes != null && _activePantheonScenes.Length > 0)
                 {
                     int cur = Mathf.Clamp(_activePantheonIndex + 1, 1, _activePantheonScenes.Length);
                     return $"Skip Pantheon Boss ({cur}/{_activePantheonScenes.Length}) >>";
                 }
+                // Path B: Native Godhome Door Pantheon
                 if (BossSequenceController.IsInSequence)
                 {
                     return "Skip Pantheon Boss (Active) >>";
@@ -15119,6 +16092,7 @@ namespace SilksongMobileAPI
             return "Skip Pantheon Boss >>";
         }
 
+        /// <summary>Skips the active Pantheon boss encounter and advances to the next boss in the sequence.</summary>
         public static string SkipCurrentPantheonBoss(out bool didSkip)
         {
             didSkip = false;
@@ -15171,6 +16145,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Waits briefly after all direct HK1 bosses die, then advances the Pantheon or returns to bench.</summary>
         private static IEnumerator WaitAndFinishDirectHkAfterBossesDead(int token, string sceneName)
         {
             yield return new WaitForSeconds(4.5f);
@@ -15181,6 +16156,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Ensures the screen fades back in cleanly after returning to a Silksong bench from HK1.</summary>
         private static IEnumerator EnsureBenchReturnFadeInCoroutine(string benchScene)
         {
             float start = Time.realtimeSinceStartup;
@@ -15209,8 +16185,10 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Logs diagnostic state (boss HP, active FSMs, Hornet position) after loading a direct HK1 boss scene.</summary>
         private static IEnumerator LogDirectHkBossDiagnosticAfterLoad(int token, string sceneName)
         {
+            // Wait briefly if a scene transition is still finishing so we only unload AFTER the new boss has completely loaded.
             float waitStart = Time.realtimeSinceStartup;
             while (Time.realtimeSinceStartup - waitStart < 25f)
             {
@@ -15337,6 +16315,7 @@ namespace SilksongMobileAPI
                         }
                     }
                 }
+            // Fix #3: In GG_Grimm, Grimm Scene/FSM stalls at 'Grimm Appear 4' [FINISHED->Battle Start] (confirmed in 2026-11-19_22-58-22/LogOutput.log).
                 if (string.Equals(sceneName, "GG_Grimm", StringComparison.OrdinalIgnoreCase))
                 {
                     try
@@ -15365,6 +16344,7 @@ namespace SilksongMobileAPI
             catch { }
         }
 
+        /// <summary>Coroutine loading a single HK1 boss scene, applying bindings, and starting fight watchers.</summary>
         private static IEnumerator LaunchSingleHkBossCoroutine(string sceneName, int capturedLevel, int fightToken, bool isPantheonStep)
         {
             // Await async texture/bundle unload BEFORE allocating the next HK1 boss scene (prevents OOM kill on 6 GB phones like Pure Vessel after Grimm)
@@ -15424,6 +16404,7 @@ namespace SilksongMobileAPI
             });
         }
 
+        /// <summary>Starts the coroutine that launches a single HK1 boss scene directly from the Godhome Journal.</summary>
         private static void LaunchSingleHkBossInternal(string sceneName, int level, bool isPantheonStep)
         {
             var gm = GameManager.instance;
@@ -15441,6 +16422,7 @@ namespace SilksongMobileAPI
                 SilksongMobileAPIPlugin.Instance.StartCoroutine(LaunchSingleHkBossCoroutine(sceneName, capturedLevel, fightToken, isPantheonStep));
         }
 
+        /// <summary>Entry point to launch a standalone Hollow Knight boss fight (Attuned/Ascended/Radiant) from the Journal.</summary>
         public static string StartDirectHkBossFight(string sceneName, int level)
         {
             try
@@ -15462,6 +16444,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Entry point to launch a 1-scene-at-a-time Hollow Knight Pantheon sequence from the Journal.</summary>
         public static string StartDirectHkPantheon(string pantheonName, string[] bossScenes, int level)
         {
             try
@@ -15483,6 +16466,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Teleports Hornet directly into a Godhome hub scene (GG_Atrium, GG_Workshop, etc.).</summary>
         public static string TeleportToGodhomeScene(string targetScene)
         {
             try
@@ -15512,6 +16496,7 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>Unlocks all Hall of Gods statues and Pantheon doors in HkBossLoader/PlayerData.</summary>
         public static string UnlockAllGodhomeStatuesAndDoors()
         {
             try

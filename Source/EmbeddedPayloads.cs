@@ -1,7 +1,21 @@
+// ============================================================================
+// EmbeddedPayloads.cs
+// Auto-generated static RVA byte-array payloads embedded directly inside IRIS.dll
+// so Mono.Cecil and SilksongMobileAPI.CecilCore can be unpacked in memory without
+// loose companion DLLs or managed string-heap bloat on Android IL2CPP.
+// ============================================================================
 namespace SilksongMobileAPI
 {
+    /// <summary>
+    /// Stores GZip-compressed binary payloads for <c>Mono.Cecil</c> and
+    /// <c>SilksongMobileAPI.CecilCore</c>, decompressed at runtime by
+    /// <see cref="CecilRuntimeRewriter"/>.
+    /// </summary>
     internal static class EmbeddedPayloads
     {
+        /// <summary>
+        /// GZip-compressed bytes of the sanitized <c>Mono.Cecil.dll</c> assembly (158,505 bytes compressed).
+        /// </summary>
         public static readonly byte[] MonoCecilGZip = new byte[158505]
         {
             31,139,8,0,0,0,0,0,0,3,196,189,9,120,28,197,209,55,94,219,61,219,51,59,179,146,60,43,121,87,135,173,

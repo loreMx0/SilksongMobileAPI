@@ -1,12 +1,26 @@
+// ============================================================================
+// PrecompiledHookPool.cs
+// AOT-compiled pool of 480 pre-generated Harmony prefix/postfix wrapper pairs
+// grouped into 10 common instance-method signature buckets. Allows HybridCLR/IL2CPP
+// to attach detours without runtime IL/JIT codegen for matching target signatures.
+// ============================================================================
 using System;
 using System.Collections;
 using System.Reflection;
 
 namespace SilksongMobileAPI
 {
+    /// <summary>
+    /// Thread-safe allocator and container of precompiled static Harmony hook pairs
+    /// (<c>Pre_*</c> and <c>Post_*</c>). Each allocated slot stores a hook chain ID in its
+    /// bucket array and forwards prefix/postfix calls to <see cref="RuntimeHybridCLRAdapterBuilder"/>.
+    /// </summary>
     internal static class PrecompiledHookPool
     {
+        // Synchronizes slot allocation across all 10 signature buckets.
         private static readonly object _poolLock = new object();
+        // Per-bucket chainId lookup arrays and next-free slot counters:
+        // Naming convention: I<argCount><argTypes>_<retType> where I=instance, V=void, B=bool, I=int, S=string, E=IEnumerator.
         private static readonly int[] _c_I0_V = new int[240];
         private static int _n_I0_V;
         private static readonly int[] _c_I0_B = new int[50];
@@ -28,13 +42,20 @@ namespace SilksongMobileAPI
         private static readonly int[] _c_I1S_I = new int[20];
         private static int _n_I1S_I;
 
+        /// <summary>
+        /// Attempts to reserve an unused precompiled prefix/postfix pair matching the
+        /// signature of instance reference-type method <paramref name="target"/> and binds
+        /// the slot to <paramref name="chainId"/>. Returns false when unsupported or exhausted.
+        /// </summary>
         public static bool TryAcquireHookPair(int chainId, MethodBase target, out MethodInfo pre, out MethodInfo post)
         {
             pre = null; post = null;
+            // Pool wrappers take `object __instance`, so static methods and value-type methods are excluded.
             if (target == null || target.IsStatic || target.DeclaringType == null || target.DeclaringType.IsValueType) return false;
             Type ret = (target is MethodInfo mi) ? mi.ReturnType : typeof(void);
             var ps = target.GetParameters();
             string tag = null;
+            // Match exact supported 0-arg and 1-arg signatures to one of the 10 precompiled buckets.
             if (ps.Length == 0)
             {
                 if (ret == typeof(void)) tag = "I0_V";
@@ -60,6 +81,7 @@ namespace SilksongMobileAPI
             }
             if (tag == null) return false;
             int idx = -1;
+            // Claim the next available slot index inside the matching bucket and record its chainId.
             lock (_poolLock)
             {
                 switch (tag)
@@ -77,6 +99,7 @@ namespace SilksongMobileAPI
                 }
             }
             if (idx < 0) return false;
+            // Resolve the static Pre_*/Post_* MethodInfo pair for the claimed slot index.
             var t = typeof(PrecompiledHookPool);
             pre = t.GetMethod($"Pre_{tag}_{idx}", BindingFlags.Static | BindingFlags.Public);
             post = t.GetMethod($"Post_{tag}_{idx}", BindingFlags.Static | BindingFlags.Public);

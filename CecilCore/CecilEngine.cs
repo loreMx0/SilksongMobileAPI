@@ -1,3 +1,13 @@
+// =================================================================================================
+// CecilEngine.cs — On-device Mono.Cecil IL rewriter, runtime bridge emitter, and disk cache
+// -------------------------------------------------------------------------------------------------
+// Compiled into SilksongMobileAPI.CecilCore.dll (embedded inside IRIS.dll) for Hollow Knight:
+// Silksong on Android ARM64 (Unity 6 IL2CPP + HybridCLR). At runtime, CecilEngine rewrites PC mod
+// assemblies in-memory: redirecting BepInEx/Harmony/MonoMod/MonoDetour/FsmUtil/ModMenu/Steamworks/
+// AssetHelper/NS2.1 references to IRIS bridges, extracting [HarmonyPatch] metadata & embedded
+// resources, stubbing stripped Unity & ParticleSystem calls, synthesizing AutoShims & standalone
+// Silksong.FsmUtil, emitting dynamic hook-pair & FieldRef assemblies, and managing .cecil_cache_v*.
+// =================================================================================================
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -9,10 +19,16 @@ using Mono.Cecil.Cil;
 
 namespace SilksongMobileAPI.CecilCore
 {
+    /// <summary>
+    /// Core runtime <c>Mono.Cecil</c> bytecode rewriter, dynamic CIL emitter, and cache manager for
+    /// loading PC Hollow Knight: Silksong mods on Android IL2CPP / HybridCLR.
+    /// </summary>
     public static class CecilEngine
     {
+        // Reflection binding flags covering all instance/static/public/non-public/inherited members
         private const BindingFlags AllFlags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.FlattenHierarchy;
 
+        // Cached reflection handles into IRIS.dll / SilksongMobileAPI.dll bridge and diagnostic APIs
         private static MethodInfo _logInfoMethod;
         private static MethodInfo _logWarnMethod;
         private static MethodInfo _registerResourcesMethod;
@@ -24,10 +40,16 @@ namespace SilksongMobileAPI.CecilCore
         private static Type _mobileVirtualInputType;
         private static Assembly _mainApiAssembly;
         private static bool _boundMainApi;
+        // Monotonic counter ensuring unique dynamic FieldRef assembly/type names
         private static int _nextFieldRefId = 1;
 
+        // Maps original mod assembly names -> *_MobileRt when renamed to bypass HybridCLR Phase-1 cache
         private static readonly Dictionary<string, string> _runtimeRenamedAssemblies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Lazily locates the loaded <c>IRIS</c> / <c>SilksongMobileAPI</c> assembly in the current
+        /// <see cref="AppDomain"/> and caches reflection handles to its bridge, logging, and registration APIs.
+        /// </summary>
         private static void EnsureBoundMainApi()
         {
             if (_boundMainApi && _harmonyBridgeType != null && _mainApiAssembly != null) return;
@@ -48,6 +70,7 @@ namespace SilksongMobileAPI.CecilCore
                         _logInfoMethod = pluginType.GetMethod("LogDiagnosticInfo", BindingFlags.Static | BindingFlags.Public);
                         _logWarnMethod = pluginType.GetMethod("LogDiagnosticWarn", BindingFlags.Static | BindingFlags.Public);
                     }
+                    // 15b-1b. HeroController::reaperModeEffect MissingFieldException fix: redirect ldfld/stfld to HarmonyBridge safe helpers
                     if (_harmonyBridgeType != null)
                     {
                         _registerResourcesMethod = _harmonyBridgeType.GetMethod("RegisterEmbeddedResources", BindingFlags.Static | BindingFlags.Public);
@@ -59,23 +82,34 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Forwards an informational diagnostic message to <c>SilksongMobileAPIPlugin.LogDiagnosticInfo</c>.
+        /// </summary>
         private static void LogInfo(string msg)
         {
             EnsureBoundMainApi();
             _logInfoMethod?.Invoke(null, new object[] { msg });
         }
 
+        /// <summary>
+        /// Forwards a warning diagnostic message to <c>SilksongMobileAPIPlugin.LogDiagnosticWarn</c>.
+        /// </summary>
         private static void LogWarn(string msg)
         {
             EnsureBoundMainApi();
             _logWarnMethod?.Invoke(null, new object[] { msg });
         }
 
+        /// <summary>
+        /// Checks whether an assembly with short name <paramref name="asmShortName"/> is already loaded
+        /// in the current <see cref="AppDomain"/> (ignoring assemblies whose <c>GetName()</c> throws).
+        /// </summary>
         private static bool IsAssemblyNameAlreadyInAppDomain(string asmShortName)
         {
             if (string.IsNullOrEmpty(asmShortName)) return false;
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
+                // Bake [MobileHarmonyPatchMeta(declType, methodName, methodTypeInt, joinedArgs)] so cached assemblies retain patch info
                 try
                 {
                     if (string.Equals(asm.GetName().Name, asmShortName, StringComparison.OrdinalIgnoreCase))
@@ -86,6 +120,10 @@ namespace SilksongMobileAPI.CecilCore
             return false;
         }
 
+        /// <summary>
+        /// Computes a 64-bit FNV-1a digest over <paramref name="data"/> (sampling every 4th byte for buffers
+        /// larger than 256 KB and folding in exact byte length) to key rewritten disk cache entries.
+        /// </summary>
         private static ulong ComputeFnv1a64(byte[] data)
         {
             ulong hash = 14695981039346656037UL;
@@ -101,6 +139,11 @@ namespace SilksongMobileAPI.CecilCore
             return hash;
         }
 
+        /// <summary>
+        /// Attempts to restore a previously rewritten PC mod assembly from disk cache (<c>.rewritten.bin</c>),
+        /// loading any companion <c>.shim.bin</c> auto-shim assembly, registering cached <c>.res.bin</c> embedded
+        /// resources, and recording any <c>*_MobileRt</c> runtime rename before returning the cached bytes.
+        /// </summary>
         private static bool TryLoadFromCecilDiskCache(
             string cachePrefix,
             string shortModName,
@@ -113,6 +156,7 @@ namespace SilksongMobileAPI.CecilCore
                 string mainPath = cachePrefix + ".rewritten.bin";
                 if (!File.Exists(mainPath)) return false;
 
+                // Load companion AutoShims assembly first so rewritten type references resolve on Assembly.Load
                 string shimPath = cachePrefix + ".shim.bin";
                 if (File.Exists(shimPath))
                 {
@@ -123,6 +167,7 @@ namespace SilksongMobileAPI.CecilCore
                     }
                 }
 
+                // Deserialize and register extracted embedded resources from .res.bin
                 string resPath = cachePrefix + ".res.bin";
                 if (File.Exists(resPath) && _registerResourcesMethod != null)
                 {
@@ -148,6 +193,7 @@ namespace SilksongMobileAPI.CecilCore
 
                 if (alreadyInAppDomain && !string.IsNullOrEmpty(shortModName))
                 {
+                    // Record the _MobileRt rename so subsequent dependent mods redirect their assembly refs
                     lock (_runtimeRenamedAssemblies)
                     {
                         _runtimeRenamedAssemblies[shortModName] = shortModName + "_MobileRt";
@@ -163,12 +209,17 @@ namespace SilksongMobileAPI.CecilCore
             }
             catch (Exception ex)
             {
+                // Fall back cleanly to a fresh Cecil rewrite if any cache file is missing or corrupt
                 LogWarn($"[PCMod:{shortModName}] Disk cache read notice (falling back to live Cecil rewrite): {ex.Message}");
             }
             cachedRewrittenBytes = null;
             return false;
         }
 
+        /// <summary>
+        /// Persists the rewritten assembly (<c>.rewritten.bin</c>) along with any generated auto-shim assembly
+        /// (<c>.shim.bin</c>) and extracted embedded resources (<c>.res.bin</c>) into the disk cache directory.
+        /// </summary>
         private static void SaveToCecilDiskCache(
             string cacheDir,
             string cachePrefix,
@@ -191,6 +242,7 @@ namespace SilksongMobileAPI.CecilCore
 
                 if (extractedResources != null && extractedResources.Count > 0)
                 {
+                    // Serialize embedded resources as UTF-8 key + length-prefixed byte payload pairs
                     using (var fs = new FileStream(cachePrefix + ".res.bin", FileMode.Create, FileAccess.Write, FileShare.None))
                     using (var bw = new BinaryWriter(fs, Encoding.UTF8))
                     {
@@ -210,10 +262,18 @@ namespace SilksongMobileAPI.CecilCore
             }
             catch (Exception ex)
             {
+                // Disk cache writes are best-effort; rewriting already succeeded in memory
                 LogWarn($"[PCMod:{modName}] Disk cache write notice: {ex.Message}");
             }
         }
 
+        /// <summary>
+        /// Main entry point for runtime PC mod rewriting: checks/prunes the <c>.cecil_cache_v29852</c> disk cache,
+        /// renames assemblies colliding with Phase-1 AppDomain loads to <c>*_MobileRt</c>, extracts embedded resources,
+        /// redirects assembly/type/member references, stubs unsupported transpilers/IL manipulators/MonoDetour/EnumerationOptions,
+        /// inlines static <c>FieldRef</c> accesses, applies per-mod bug fixes, extracts <c>[HarmonyPatch]</c> metadata,
+        /// rewrites IL method bodies, auto-shims missing external types, and persists the cache.
+        /// </summary>
         public static byte[] RewritePCModAssembly(byte[] rawBytes, string dllPath)
         {
             EnsureBoundMainApi();
@@ -232,6 +292,7 @@ namespace SilksongMobileAPI.CecilCore
                     {
                         try
                         {
+                            // Prune stale .cecil_cache_* directories from previous IRIS builds
                             foreach (var oldP in Directory.GetDirectories(parentDir, ".cecil_cache_*"))
                             {
                                 if (string.Equals(Path.GetFileName(oldP), ".cecil_cache_v29852", StringComparison.Ordinal)) continue;
@@ -239,6 +300,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                         }
                         catch { }
+                        // Key cache by filename, byte length, 64-bit FNV-1a digest, and rt/std load mode
                         cacheDir = Path.Combine(parentDir, ".cecil_cache_v29852");
                         ulong fnv = ComputeFnv1a64(rawBytes);
                         string modeTag = preAlreadyLoaded ? "rt" : "std";
@@ -259,11 +321,13 @@ namespace SilksongMobileAPI.CecilCore
                 var mod = asmDef.MainModule;
                 string origModName = asmDef.Name.Name ?? shortFileName;
 
+                // Append _MobileRt suffix when the assembly name is already loaded so Assembly.Load avoids HybridCLR cache collision
                 if (IsAssemblyNameAlreadyInAppDomain(origModName))
                 {
                     string renamed = origModName + "_MobileRt";
                     asmDef.Name.Name = renamed;
                     mod.Name = renamed + ".dll";
+                    // Record the runtime rename so downstream dependent mods update their AssemblyNameReference
                     lock (_runtimeRenamedAssemblies)
                     {
                         _runtimeRenamedAssemblies[origModName] = renamed;
@@ -286,6 +350,7 @@ namespace SilksongMobileAPI.CecilCore
                     string oldName = aref.Name ?? "";
                     string oldVer = aref.Version?.ToString() ?? "";
 
+                    // Rebind references to dependencies that were themselves renamed to *_MobileRt
                     lock (_runtimeRenamedAssemblies)
                     {
                         if (_runtimeRenamedAssemblies.TryGetValue(oldName, out var renamedDep))
@@ -296,6 +361,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
 
+                    // Normalize Harmony/BepInEx references to mobile BepInEx (0.0.0.0)
                     if (oldName.Equals("0Harmony", StringComparison.OrdinalIgnoreCase) ||
                         oldName.Equals("0Harmony20", StringComparison.OrdinalIgnoreCase) ||
                         oldName.Equals("HarmonyX", StringComparison.OrdinalIgnoreCase) ||
@@ -322,6 +388,7 @@ namespace SilksongMobileAPI.CecilCore
                         aref.PublicKeyToken = Array.Empty<byte>();
                         LogInfo($"[PCMod:{origModName}] Redirected assembly ref 'Silksong.FsmUtil ({oldVer})' -> 'IRIS (1.0.0.0)'");
                     }
+                    // Redirect PC-only libraries and shimmed helpers to IRIS (1.0.0.0)
                     else if (oldName.Equals("Silksong.ModMenu", StringComparison.OrdinalIgnoreCase) ||
                              oldName.Equals("MonoMod.Utils", StringComparison.OrdinalIgnoreCase) ||
                              oldName.Equals("MonoMod.RuntimeDetour", StringComparison.OrdinalIgnoreCase) ||
@@ -353,6 +420,7 @@ namespace SilksongMobileAPI.CecilCore
                         aref.Version = new Version(0, 0, 0, 0);
                         aref.PublicKeyToken = Array.Empty<byte>();
                     }
+                    // Align Mono.Cecil assembly reference version/token to the Cecil version bundled with IRIS
                     else if (oldName.Equals("Mono.Cecil", StringComparison.OrdinalIgnoreCase))
                     {
                         var loadedCecilName = typeof(ModuleDefinition).Assembly.GetName();
@@ -362,6 +430,7 @@ namespace SilksongMobileAPI.CecilCore
                     }
                 }
 
+                // Guarantee an IRIS AssemblyNameReference exists for subsequent bridge call rewriting
                 var mobileApiRef = mod.AssemblyReferences.FirstOrDefault(r => r.Name == "IRIS");
                 if (mobileApiRef == null)
                 {
@@ -416,6 +485,7 @@ namespace SilksongMobileAPI.CecilCore
 
                 LogInfo($"[PCMod:{origModName}] Rewriting complete ({rawBytes.Length} bytes, {extractedPatchCount} [HarmonyPatch] attributes extracted, {rewrittenCalls} IL call bridges, {fsmUtilCompatCalls} FsmUtil compatibility call redirects, {enumerationMethodsStubbed} EnumerationOptions-dependent methods stubbed, {monoDetourRefsSanitized} MonoDetour.Cil members sanitized, {autoShimmedTypes} auto-shimmed types).");
 
+                // Serialize rewritten assembly and persist .rewritten.bin / .shim.bin / .res.bin disk cache
                 using (var msOut = new MemoryStream())
                 {
                     asmDef.Write(msOut);
@@ -430,12 +500,20 @@ namespace SilksongMobileAPI.CecilCore
         }
 
 
+        /// <summary>
+        /// Describes the resolved target <see cref="FieldReference"/> and staticness for an inlined
+        /// <c>HarmonyLib.AccessTools.FieldRef</c> field.
+        /// </summary>
         private sealed class InlinedFieldRefTarget
         {
             public FieldReference TargetField;
             public bool IsStatic;
         }
 
+        /// <summary>
+        /// Resolves a target field up the runtime type inheritance chain via reflection and imports it into
+        /// <paramref name="mod"/>, falling back to a synthetic <see cref="FieldReference"/> if unavailable at runtime.
+        /// </summary>
         private static FieldReference ResolveTargetFieldForInlineFieldRef(ModuleDefinition mod, TypeReference targetTypeRef, TypeReference fieldTypeRef, string fieldName, bool isStatic)
         {
             if (mod == null || targetTypeRef == null || string.IsNullOrEmpty(fieldName)) return null;
@@ -459,12 +537,18 @@ namespace SilksongMobileAPI.CecilCore
             return new FieldReference(fieldName, mod.ImportReference(fieldTypeRef), mod.ImportReference(targetTypeRef));
         }
 
+        /// <summary>
+        /// Scans static constructors (<c>.cctor</c>) for cached <c>FieldRef&lt;T, F&gt;</c> / <c>StaticFieldRef&lt;F&gt;</c>
+        /// initializations, strips their <c>.cctor</c> setup (widening the field to <see cref="object"/>), and
+        /// rewrites every <c>ldsfld + Invoke</c> call site into a direct <c>ldflda</c>/<c>ldsflda</c> instruction.
+        /// </summary>
         private static int InlineStaticFieldRefAccesses(string modName, ModuleDefinition mod)
         {
             if (mod == null) return 0;
             var allTypes = GetAllTypesRecursive(mod.Types).ToArray();
             var fieldMap = new Dictionary<string, InlinedFieldRefTarget>(StringComparer.Ordinal);
 
+            // First pass: identify static FieldRef fields initialized in .cctor via AccessTools
             foreach (var td in allTypes)
             {
                 var cctor = td.Methods.FirstOrDefault(m => m.Name == ".cctor" && m.HasBody);
@@ -534,11 +618,13 @@ namespace SilksongMobileAPI.CecilCore
                 }
             }
 
+            // Second pass: replace ldsfld <fd> + Invoke(...) call sites with direct ldsflda / ldflda instructions
             if (fieldMap.Count == 0) return 0;
 
             int inlinedCallSites = 0;
             foreach (var td in allTypes)
             {
+                    // Redirect Application.dataPath -> Application.persistentDataPath so Stitchwork stores files in writable Android storage
                 foreach (var md in td.Methods)
                 {
                     if (!md.HasBody) continue;
@@ -596,6 +682,11 @@ namespace SilksongMobileAPI.CecilCore
             return inlinedCallSites;
         }
 
+        /// <summary>
+        /// Rewrites fork-specific 1-argument <c>Silksong.FsmUtil.FsmUtil</c> compatibility helpers
+        /// (<c>EnsureStateLoaded</c>, <c>EnsureFsmLoaded</c>, <c>LockState</c>) to
+        /// <c>PlayMakerHybridCLRBridge</c> runtime methods.
+        /// </summary>
         private static int RewriteFsmUtilCompatibilityCalls(string modName, ModuleDefinition mod, AssemblyNameReference mobileApiRef)
         {
             if (mod == null || mobileApiRef == null) return 0;
@@ -615,6 +706,7 @@ namespace SilksongMobileAPI.CecilCore
                             source.Parameters.Count != 1)
                             continue;
 
+                                    // Map 2-type-param AccessTools.FieldRefAccess<T, F> overloads (name, FieldInfo, or instance+name)
                         string helperName = null;
                         string parameterType = source.Parameters[0].ParameterType?.FullName ?? "";
                         if (source.Name == "EnsureStateLoaded" && parameterType == "HutongGames.PlayMaker.FsmState")
@@ -645,6 +737,9 @@ namespace SilksongMobileAPI.CecilCore
             return rewritten;
         }
 
+        /// <summary>
+        /// Returns <c>true</c> if <paramref name="type"/> refers to <c>System.IO.EnumerationOptions</c>.
+        /// </summary>
         private static bool ReferencesEnumerationOptions(TypeReference type)
         {
             if (type == null) return false;
@@ -652,6 +747,9 @@ namespace SilksongMobileAPI.CecilCore
             return name.IndexOf("System.IO.EnumerationOptions", StringComparison.Ordinal) >= 0;
         }
 
+        /// <summary>
+        /// Checks whether an IL instruction operand references <c>System.IO.EnumerationOptions</c>.
+        /// </summary>
         private static bool OperandUsesEnumerationOptions(object operand)
         {
             if (operand == null) return false;
@@ -666,6 +764,10 @@ namespace SilksongMobileAPI.CecilCore
             return (operand.ToString() ?? "").IndexOf("System.IO.EnumerationOptions", StringComparison.Ordinal) >= 0;
         }
 
+        /// <summary>
+        /// Replaces <paramref name="method"/>'s body with a minimal valid return of the default value
+        /// (<c>void</c>, empty string, <c>0</c>, <c>0f</c>/<c>0d</c>, <c>initobj</c> struct/generic, or <c>null</c>).
+        /// </summary>
         private static void StubMethodWithDefaultReturn(MethodDefinition method)
         {
             if (method == null || !method.HasBody) return;
@@ -721,6 +823,11 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Rewrites local variables, method signatures, and <c>System.IO.Directory</c> 3-arg calls using
+        /// <c>System.IO.EnumerationOptions</c>/<c>MatchCasing</c>/<c>MatchType</c> (missing in Android netstandard)
+        /// to <c>SilksongMobileAPI.IO</c> and <c>EnumerationOptionsCompat</c>.
+        /// </summary>
         private static int StubMethodsUsingUnsupportedEnumerationOptions(string modName, ModuleDefinition mod)
         {
             if (mod == null) return 0;
@@ -776,6 +883,7 @@ namespace SilksongMobileAPI.CecilCore
                                      mr.Parameters.Count == 3 &&
                                      mr.Parameters[2].ParameterType.FullName == "System.IO.EnumerationOptions")
                             {
+                                    // Map 1-type-param AccessTools.FieldRefAccess<F> overloads (type+name, FieldInfo, or static name)
                                 string helperName = null;
                                 if (mr.Name == "GetFiles") helperName = "Directory_GetFiles";
                                 else if (mr.Name == "EnumerateFiles") helperName = "Directory_EnumerateFiles";
@@ -804,6 +912,9 @@ namespace SilksongMobileAPI.CecilCore
             return count;
         }
 
+        /// <summary>
+        /// Returns <c>true</c> if <paramref name="type"/> belongs to the PC-only <c>MonoDetour.Cil</c> namespace.
+        /// </summary>
         private static bool IsMonoDetourCilReference(TypeReference type)
         {
             if (type == null) return false;
@@ -812,6 +923,9 @@ namespace SilksongMobileAPI.CecilCore
                    fullName.StartsWith("MonoDetour.Cil", StringComparison.Ordinal);
         }
 
+        /// <summary>
+        /// Checks whether an IL operand (type, field, method, or generic constraint) references <c>MonoDetour.Cil</c>.
+        /// </summary>
         private static bool OperandUsesMonoDetourCil(object operand)
         {
             if (operand == null) return false;
@@ -826,6 +940,9 @@ namespace SilksongMobileAPI.CecilCore
             return (operand.ToString() ?? "").IndexOf("MonoDetour.Cil.", StringComparison.Ordinal) >= 0;
         }
 
+        /// <summary>
+        /// Strips any custom attribute from <paramref name="provider"/> whose attribute type lives in <c>MonoDetour.Cil</c>.
+        /// </summary>
         private static void RemoveMonoDetourCilAttributes(Mono.Cecil.ICustomAttributeProvider provider)
         {
             if (provider == null || !provider.HasCustomAttributes) return;
@@ -837,6 +954,11 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Scrubs all <c>MonoDetour.Cil</c> metadata references (attributes, base types, interfaces, constraints,
+        /// fields, properties, events, signatures) and stubs affected method bodies via
+        /// <see cref="StubMethodWithDefaultReturn"/> so HybridCLR can load the assembly cleanly.
+        /// </summary>
         private static int SanitizeUnsupportedMonoDetourCilMetadata(string modName, ModuleDefinition mod)
         {
             int count = 0;
@@ -866,6 +988,7 @@ namespace SilksongMobileAPI.CecilCore
                         if (IsMonoDetourCilReference(gp.Constraints[i].ConstraintType)) gp.Constraints.RemoveAt(i);
                 }
 
+                            // Widen turns/turning fields to System.Object and replace turns instantiation with ldnull
                 foreach (var fd in td.Fields)
                 {
                     RemoveMonoDetourCilAttributes(fd);
@@ -915,6 +1038,11 @@ namespace SilksongMobileAPI.CecilCore
         }
 
 
+        /// <summary>
+        /// Applies targeted per-mod IL compatibility fixes and Android adaptations across known PC mods
+        /// (RebalancedCrests, SSMP, SsmpVoiceChat, BouncyCastle, RevoltAndDevotion, WeaverCrest, Stitchwork,
+        /// PhantinelBoss, LostAndChained, PaleAutomaton, FinalJudge, PharloomFishing, CustomFont, etc.).
+        /// </summary>
         private static void SanitizeModSpecificBugs(string origModName, ModuleDefinition mod, AssemblyNameReference mobileApiRef)
         {
             var bridgeTypeRef = new TypeReference("SilksongMobileAPI", "HarmonyBridge", mod, mobileApiRef);
@@ -942,6 +1070,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             md.Body.Variables.Clear();
                             md.Body.ExceptionHandlers.Clear();
+                    // Clear body and emit void / false / arg0 passthrough (for transpiler pipelines) / null
                             md.Body.Instructions.Clear();
                             md.Body.GetILProcessor().Emit(OpCodes.Ret);
                         }
@@ -966,8 +1095,11 @@ namespace SilksongMobileAPI.CecilCore
                                 bridgeOverride.Parameters.Add(new ParameterDefinition(md.Parameters[1].ParameterType));
                                 md.Body.Variables.Clear();
                                 md.Body.ExceptionHandlers.Clear();
+                            // Prevent ThirdAcolyte.World.Shelf from loading Hang_07 (4,113 handles) concurrently on Menu_Title while FastPreloaderUI loads Cradle_03 on Loading.Preload;
+                            // AssetHelperBridge.CoEnsureThirdAcolyteShelfPreloaded() runs serially inside FastPreloaderUI instead.
                                 md.Body.Instructions.Clear();
                                 var il = md.Body.GetILProcessor();
+                            // if (this.source == null) { this.source = base.GetComponent<AudioSource>(); if (this.source != null) this.initialVolume = this.source.volume; }
                                 il.Emit(OpCodes.Ldarg_0);
                                 il.Emit(OpCodes.Ldarg_1);
                                 il.Emit(OpCodes.Call, bridgeOverride);
@@ -992,6 +1124,7 @@ namespace SilksongMobileAPI.CecilCore
                                 HasThis = false
                             };
                             initMethod.Parameters.Add(new ParameterDefinition(mod.TypeSystem.Object));
+                            // Bypass defeatedPhantom / wokeSongChevalier save-file gate so ForsakenSentinels always activates in Organ_01!
                             var ins = md.Body.Instructions;
                             for (int i = ins.Count - 1; i >= 0; i--)
                             {
@@ -1052,6 +1185,7 @@ namespace SilksongMobileAPI.CecilCore
                         if (md.Name == "<Apply>b__4" && md.HasBody)
                         {
                             var ins = md.Body.Instructions;
+                                // Replace the tail starting at ldarg.2 (where it sets __result and returns false)
                             for (int i = 0; i < ins.Count; i++)
                             {
                                 if ((ins[i].OpCode == OpCodes.Callvirt || ins[i].OpCode == OpCodes.Call) &&
@@ -1079,6 +1213,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             md.Body.Variables.Clear();
                             md.Body.ExceptionHandlers.Clear();
+                            // Neutralize AudioClip.GetData() on compressed Android clips (returns ChoirBurst's own 0.69f fallback cleanly with zero allocation/error).
                             md.Body.Instructions.Clear();
                             var il = md.Body.GetILProcessor();
                             il.Emit(OpCodes.Ldc_I4_0);
@@ -1130,6 +1265,7 @@ namespace SilksongMobileAPI.CecilCore
                             var ins = md.Body.Instructions;
                             for (int i = 0; i + 2 < ins.Count; i++)
                             {
+                                // NOP out the SlotIndex == 2 rejection check in IsValidEquippedTool
                                 if (ins[i].OpCode == OpCodes.Ldarg_0 &&
                                     ins[i + 1].OpCode == OpCodes.Ldc_I4_2 &&
                                     (ins[i + 2].OpCode == OpCodes.Beq_S || ins[i + 2].OpCode == OpCodes.Beq))
@@ -1150,6 +1286,7 @@ namespace SilksongMobileAPI.CecilCore
                             var ins = md.Body.Instructions;
                             for (int i = 0; i + 1 < ins.Count; i++)
                             {
+                                // Rewrite SlotInfo[2].IsLocked = true (ldc.i4.1) -> false (ldc.i4.0)
                                 if (ins[i].OpCode == OpCodes.Ldc_I4_1 &&
                                     ins[i + 1].OpCode == OpCodes.Stfld &&
                                     ins[i + 1].Operand is FieldReference fr && fr.Name == "IsLocked")
@@ -1164,6 +1301,7 @@ namespace SilksongMobileAPI.CecilCore
                             var ins = md.Body.Instructions;
                             for (int i = 0; i + 5 < ins.Count; i++)
                             {
+                                // Force IsUnlocked = true when slotIndex == 2 (replace comparison sequence with ldc.i4.1 + Nops)
                                 if ((ins[i].OpCode == OpCodes.Ldloc_S || ins[i].OpCode == OpCodes.Ldloc) &&
                                     ins[i + 1].OpCode == OpCodes.Ldc_I4_2 &&
                                     ins[i + 2].OpCode == OpCodes.Ceq &&
@@ -1250,6 +1388,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Guard Stitchwork DirectoryWatcher.Start against missing directory throws on Android (Pop exception, Ret)
                 else if (td.FullName == "Stitchwork.Watchers.DirectoryWatcher")
                 {
                     foreach (var md in td.Methods)
@@ -1275,6 +1414,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Redirect Stitchwork FabricUI font lookup to GetFallbackFont() and disable desktop EventSystem overrides
                 else if (td.FullName == "Stitchwork.GUI.FabricUI")
                 {
                     foreach (var md in td.Methods)
@@ -1306,6 +1446,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Customize Stitchwork EdgeTabShell for touch UI: expand tab labels, keep revealed, wire uGUI Buttons
                 else if (td.FullName == "Stitchwork.GUI.EdgeTabShell")
                 {
                     var attachTabBtnMi = _harmonyBridgeType?.GetMethod("AttachStitchworkTabButton", BindingFlags.Static | BindingFlags.Public);
@@ -1404,6 +1545,7 @@ namespace SilksongMobileAPI.CecilCore
                     if (attachKitBtnMi != null)
                     {
                         var importedAttachKit = mod.ImportReference(attachKitBtnMi);
+                        // Wire AttachStitchworkKitButton into KitButton.Build and synthesize KitClickable.OnEnable()
                         if (td.Name == "KitButton")
                         {
                             foreach (var md in td.Methods)
@@ -1441,6 +1583,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Stub Stitchwork KitLetterSpacing, HealthCheck.ReadPinSuffix, and TexUtil.Initialize (CPU fallback flags)
                 else if (td.FullName == "Stitchwork.GUI.Kit.KitLetterSpacing")
                 {
                     foreach (var md in td.Methods)
@@ -1509,6 +1652,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Patch PhantinelBossPlugin: unhook activeSceneChanged and bypass save-file progression gate
                 else if (td.FullName == "PhantinelBoss.PhantinelBossPlugin")
                 {
                     var harmonyField = td.Fields.FirstOrDefault(f => f.Name == "_harmony");
@@ -1575,6 +1719,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Clear BoolTest.isFalse = "WALL" in PhantinelComponent.CoordinateHealth
                 else if (td.FullName == "PhantinelBoss.PhantinelComponent")
                 {
                     foreach (var md in td.Methods)
@@ -1601,6 +1746,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Redirect LostAndChained GMSMain.PatchHand to safe bridge to avoid HybridCLR stack slot overflow
                 else if (td.FullName == "LostAndChained.Components.GMSMain" && _assetHelperBridgeType != null)
                 {
                     var patchHandSafeMi = _assetHelperBridgeType.GetMethod("LostAndChained_PatchHandSafe", BindingFlags.Static | BindingFlags.Public);
@@ -1626,6 +1772,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Patch PaleAutomatonPlugin: bypass boss encounter check, defer Destroy, bridge Arborium_11 setup, guard songKnight
                 else if (td.FullName == "PaleAutomaton.PaleAutomatonPlugin")
                 {
                     foreach (var md in td.Methods)
@@ -1634,6 +1781,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             var ins = md.Body.Instructions;
                             var il = md.Body.GetILProcessor();
+                                            // Replace with AssetHelperBridge.GetComponentsInChildrenSafe<tk2dBaseSprite>(songKnight) or empty array if null
                             for (int k = 0; k < ins.Count; k++)
                                 ExpandShortBranchIfNeeded(ins[k]);
                             for (int k = 0; k < ins.Count; k++)
@@ -1685,6 +1833,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             if (btIdx >= 0 && startCoroIdx > btIdx && _assetHelperBridgeType != null)
                             {
+                                // Route setup through PaleAutomaton_PrepareArborium11Objects(goVarOrNull) and branch directly to StartCoroutine(PlaceHornet())
                                 var prepMi = _assetHelperBridgeType.GetMethod("PaleAutomaton_PrepareArborium11Objects", BindingFlags.Static | BindingFlags.Public);
                                 if (prepMi != null)
                                 {
@@ -1757,6 +1906,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Bridge PaleAutomaton.Helpers.UpdateSaveHeroClamps and FinalJudge spin/contact damager safety fixes
                 else if (td.FullName == "PaleAutomaton.Helpers" && _assetHelperBridgeType != null)
                 {
                     var safeClampsMi = _assetHelperBridgeType.GetMethod("PaleAutomaton_SafeUpdateSaveHeroClamps", BindingFlags.Static | BindingFlags.Public);
@@ -1857,6 +2007,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Keep PharloomFishing map pins active and unlock fishing kit/pins flags in SaveData..ctor
                 else if (td.FullName == "PharloomFishing.DeactivateIfModDataFalse")
                 {
                     foreach (var mName in new[] { "Start", "OnEnable", "ForceEvaluate" })
@@ -1894,6 +2045,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Rewrite PharloomFishing.SaveManager..cctor to initialize SaveData and Application.persistentDataPath safely
                 else if (td.FullName == "PharloomFishing.SaveManager")
                 {
                     var cctorMd = td.Methods.FirstOrDefault(m => m.Name == ".cctor" && m.HasBody);
@@ -1926,6 +2078,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Rewrite PC AssetManager/WidowSceneLoader bundle root folder literals ("" / "StandaloneWindows64") to "Android"
                 else if (td.FullName == "WidowSceneLoader" ||
                          td.FullName == "SilkGoddess.AssetManager" ||
                          td.FullName == "AnySilkBoss.Source.Managers.AssetManager")
@@ -1946,6 +2099,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
+                // Bridge CustomFont.FontAssetBuilder.Create() to mobile TMP_FontAsset builder and stub TextCore helpers
                 else if (td.FullName == "CustomFont.FontAssetBuilder")
                 {
                     var shimBuilderType = new TypeReference("CustomFont", "FontAssetBuilder", mod, mobileApiRef);
@@ -1975,6 +2129,7 @@ namespace SilksongMobileAPI.CecilCore
                     }
                     LogInfo($"[PCMod:{origModName}] Bridged CustomFont.FontAssetBuilder to mobile TMP_FontAsset fallback without stripped TextCore types.");
                 }
+                // Normalize SSMP UiManager.ScreenHeightRatio to 1.0f, clear InternalChatBox, and bridge ConfigureButtonTriggers
                 else if (td.FullName == "SSMP.Ui.UiManager")
                 {
                     var screenRatioField = td.Fields.FirstOrDefault(f => f.Name == "ScreenHeightRatio");
@@ -2002,6 +2157,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             LogInfo($"[PCMod:{origModName}] Normalized SSMP.Ui.UiManager.ScreenHeightRatio -> 1.0f for 1920x1080 CanvasScaler.");
                         }
+                        // Route SSMP UiManager.ConfigureButtonTriggers(1) through cfgBtnRef helper
                         else if (md.Name == "ConfigureButtonTriggers" && md.HasBody && md.Parameters.Count == 1)
                         {
                             md.Body.Variables.Clear();
@@ -2022,6 +2178,7 @@ namespace SilksongMobileAPI.CecilCore
                     fixLayoutRef.Parameters.Add(new ParameterDefinition(mod.TypeSystem.Object));
                     foreach (var md in td.Methods)
                     {
+                        // Append FixSSMPConnectInterfaceLayout(this) before every Ret in FinalizeLayout / SetMenuActive
                         if ((md.Name == "FinalizeLayout" || md.Name == "SetMenuActive") && md.HasBody)
                         {
                             var il = md.Body.GetILProcessor();
@@ -2051,6 +2208,7 @@ namespace SilksongMobileAPI.CecilCore
 
                     foreach (var md in td.Methods)
                     {
+                        // Bypass online version check in BeginMatchmakingVersionCheck and mark matchmaking ready
                         if (md.Name == "BeginMatchmakingVersionCheck" && md.HasBody && isMmsReadyField != null)
                         {
                             md.Body.Variables.Clear();
@@ -2082,6 +2240,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             LogInfo($"[PCMod:{origModName}] Patched SSMP ConnectInterface.BeginMatchmakingVersionCheck -> ready & active on Android.");
                         }
+                        // Route CreateMatchmakingLobbyWithConfig straight to OnStartButtonPressed for mobile hosting
                         else if (md.Name == "CreateMatchmakingLobbyWithConfig" && md.HasBody && onStartBtnMi != null)
                         {
                             md.Body.Variables.Clear();
@@ -2093,6 +2252,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             LogInfo($"[PCMod:{origModName}] Routed SSMP CreateMatchmakingLobbyWithConfig -> OnStartButtonPressed for direct mobile hosting.");
                         }
+                        // Patch TryParsePort(string, out int) to parse valid positive ports or default to 26950
                         else if (md.Name == "TryParsePort" && md.HasBody && md.Parameters.Count == 2)
                         {
                             md.Body.Variables.Clear();
@@ -2160,6 +2320,7 @@ namespace SilksongMobileAPI.CecilCore
                             var ins = md.Body.Instructions;
                             for (int i = 0; i < ins.Count; i++)
                             {
+                                // Neutralize isinst ECDsa and GetECDsaKeyPair calls in GetKeyPair(AsymmetricAlgorithm)
                                 if (ins[i].OpCode == OpCodes.Isinst &&
                                     ins[i].Operand is TypeReference tr &&
                                     tr.FullName == "System.Security.Cryptography.ECDsa")
@@ -2228,6 +2389,7 @@ namespace SilksongMobileAPI.CecilCore
                         if (!md.HasBody) continue;
                         var il = md.Body.GetILProcessor();
                         var ins = md.Body.Instructions;
+                        // Append Widow sync after SetupWidow returns and before LateUpdate executes
                         if (md.Name == "SetupWidow")
                         {
                             for (int i = 0; i < ins.Count; i++)
@@ -2269,6 +2431,12 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Neutralizes MonoMod/MonoDetour IL manipulators, Harmony transpilers, and PC ModMenu builders whose
+        /// reflection/IL emitters cannot run on IL2CPP/HybridCLR: widens PC-only CIL types in signatures and
+        /// fields to <see cref="object"/>, retargets <c>ILContext</c>/<c>ILGenerator</c> params to IRIS shims,
+        /// and replaces bodies with default/passthrough returns.
+        /// </summary>
         private static void StubOutILManipulatorsAndTranspilers(string modName, ModuleDefinition mod, AssemblyNameReference mobileApiRef)
         {
             foreach (var td in GetAllTypesRecursive(mod.Types).ToArray())
@@ -2280,6 +2448,7 @@ namespace SilksongMobileAPI.CecilCore
                      iface.InterfaceType.FullName.Contains("MonoMod.Cil.") ||
                      iface.InterfaceType.FullName.Contains("MonoDetour.Cil.")));
 
+                // Replace PC-only MonoMod/MonoDetour/Cecil field types (preserving state machine metadata fields) with System.Object
                 foreach (var fd in td.Fields.ToArray())
                 {
                     string ftName = fd.FieldType?.FullName ?? "";
@@ -2333,6 +2502,7 @@ namespace SilksongMobileAPI.CecilCore
 
                     if (!md.HasBody) continue;
 
+                    // Detect IL manipulators, Harmony transpilers (or their MoveNext state machines), and ModMenu builders
                     bool isManip = usesMonoDetourCilSignature ||
                                    md.CustomAttributes.Any(ca => ca.AttributeType.Name == "HarmonyILManipulator") ||
                                    md.Parameters.Any(p => p.ParameterType.FullName.Contains("MonoMod.Cil.") ||
@@ -2392,6 +2562,11 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Reads all <see cref="EmbeddedResource"/> entries from <paramref name="mod"/>, registers them with
+        /// <c>HarmonyBridge.RegisterEmbeddedResources</c>, clears embedded resources for <c>WeaverCrest</c>
+        /// to save memory, and returns the extracted map for disk caching.
+        /// </summary>
         private static Dictionary<string, byte[]> ExtractAndRegisterEmbeddedResources(string modName, ModuleDefinition mod)
         {
             if (!mod.HasResources || _registerResourcesMethod == null) return null;
@@ -2419,6 +2594,10 @@ namespace SilksongMobileAPI.CecilCore
             return null;
         }
 
+        /// <summary>
+        /// Returns <c>true</c> if <paramref name="fullName"/> identifies a PC mod dependency, Harmony/BepInEx/MonoMod
+        /// API, .NET Standard 2.1 type, or missing game/Unity type provided by IRIS shims inside <c>IRIS.dll</c>.
+        /// </summary>
         private static bool IsShimmedTypeFullName(string fullName)
         {
             if (string.IsNullOrEmpty(fullName)) return false;
@@ -2541,9 +2720,15 @@ namespace SilksongMobileAPI.CecilCore
             return false;
         }
 
+        /// <summary>
+        /// Retargets shimmed, flattened, moved, or forwarded <see cref="TypeReference"/> scopes in-place
+        /// (e.g., nested BepInEx/Harmony types, <c>System.Reflection.Emit</c> shims, <c>ValueTuple</c>1..4
+        /// in <c>mscorlib</c>, <c>InControl</c>, and IRIS-provided compatibility types).
+        /// </summary>
         private static void RedirectTypeReferenceIfShimmed(TypeReference tref, AssemblyNameReference mobileApiRef)
         {
             if (tref == null) return;
+            // Flatten or rename specific nested types, otherwise recurse to the enclosing DeclaringType
             if (tref.DeclaringType != null)
             {
                 if (tref.FullName == "UnityEngine.UI.InputField/EndEditEvent")
@@ -2580,6 +2765,7 @@ namespace SilksongMobileAPI.CecilCore
                 return;
             }
 
+            // Redirect System.Reflection.Emit IL builder types to HarmonyLib shims in IRIS
             if (tref.Namespace == "System.Reflection.Emit" &&
                 (tref.Name == "Label" || tref.Name == "OpCode" || tref.Name == "OpCodes" ||
                  tref.Name == "ILGenerator" || tref.Name == "LocalBuilder"))
@@ -2589,6 +2775,7 @@ namespace SilksongMobileAPI.CecilCore
                 return;
             }
 
+            // Redirect ValueTuple`0..`4 from netstandard/System.ValueTuple to mscorlib if present at runtime
             if (tref.Namespace == "System" &&
                 (tref.Name == "ValueTuple" || tref.Name == "ValueTuple`1" || tref.Name == "ValueTuple`2" ||
                  tref.Name == "ValueTuple`3" || tref.Name == "ValueTuple`4") &&
@@ -2617,6 +2804,7 @@ namespace SilksongMobileAPI.CecilCore
                 }
             }
 
+            // Bind InControl.* types explicitly to the InControl assembly reference
             if (tref.Namespace == "InControl" || (tref.Namespace != null && tref.Namespace.StartsWith("InControl.", StringComparison.Ordinal)))
             {
                 if (tref.Module != null)
@@ -2632,6 +2820,7 @@ namespace SilksongMobileAPI.CecilCore
                 }
             }
 
+            // Retarget IRIS-shimmed types to mobileApiRef (relocating System.IO.EnumerationOptions/Match* to SilksongMobileAPI.IO)
             if (IsShimmedTypeFullName(tref.FullName))
             {
                 if (tref.FullName == "System.IO.EnumerationOptions" ||
@@ -2644,6 +2833,11 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Walks every type and method in <paramref name="mod"/> to extract <c>[HarmonyPatch]</c> attributes,
+        /// registering them immediately with <c>HarmonyBridge</c> and replacing them in-assembly with
+        /// <c>[MobileHarmonyPatchMeta]</c> attributes so disk-cached DLLs preserve patch targets.
+        /// </summary>
         private static int ExtractAndEmbedHarmonyPatches(string modName, ModuleDefinition mod, AssemblyNameReference mobileApiRef)
         {
             int count = 0;
@@ -2660,6 +2854,7 @@ namespace SilksongMobileAPI.CecilCore
             metaAttrCtor.Parameters.Add(new ParameterDefinition(mod.TypeSystem.Int32));
             metaAttrCtor.Parameters.Add(new ParameterDefinition(mod.TypeSystem.String));
 
+            // Touch all fields, properties, methods, and local variables so Deferred reader populates all TypeReferences
             foreach (var td in GetAllTypesRecursive(mod.Types))
             {
                 count += ExtractHarmonyPatchOnProvider(modName, $"{modName}::T:{td.FullName.Replace('/', '+')}", td, mod, metaAttrCtor);
@@ -2671,6 +2866,10 @@ namespace SilksongMobileAPI.CecilCore
             return count;
         }
 
+        /// <summary>
+        /// Recursively yields each <see cref="TypeDefinition"/> and all nested types using snapshotted
+        /// <c>ToArray()</c> copies so callers can safely modify type collections during iteration.
+        /// </summary>
         private static IEnumerable<TypeDefinition> GetAllTypesRecursive(IEnumerable<TypeDefinition> types)
         {
             foreach (var t in types.ToArray())
@@ -2684,6 +2883,11 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Extracts <c>[HarmonyPatch]</c> attributes from a type or method provider, registers
+        /// <c>ExtractedHarmonyPatchInfo</c> at runtime, embeds <c>[MobileHarmonyPatchMeta]</c>, and
+        /// strips the original <c>[HarmonyPatch]</c> (or strips all Harmony attributes on DebugPatches).
+        /// </summary>
         private static int ExtractHarmonyPatchOnProvider(
             string modName,
             string memberKey,
@@ -2694,6 +2898,7 @@ namespace SilksongMobileAPI.CecilCore
             if (!provider.HasCustomAttributes) return 0;
             int extracted = 0;
 
+            // Strip all Harmony attributes from Awakened_Grand_Mother_Silk DebugPatches without extracting
             if (memberKey.IndexOf("Awakened_Grand_Mother_Silk.Source.Patches.DebugPatches", StringComparison.Ordinal) >= 0)
             {
                 foreach (var ca in provider.CustomAttributes.ToArray())
@@ -2718,6 +2923,7 @@ namespace SilksongMobileAPI.CecilCore
                 }
                 catch { }
 
+                // Instantiate ExtractedHarmonyPatchInfo via reflection and register it with HarmonyBridge
                 if (_extractedInfoType != null && _registerPatchInfoMethod != null)
                 {
                     try
@@ -2761,6 +2967,11 @@ namespace SilksongMobileAPI.CecilCore
             return extracted;
         }
 
+        /// <summary>
+        /// Decodes a raw ECMA-335 <c>[HarmonyPatch]</c> custom attribute metadata blob when Cecil's
+        /// high-level argument parser cannot resolve referenced types, extracting declaring type name,
+        /// target method name, <c>MethodType</c> enum integer, and parameter type names.
+        /// </summary>
         private static void ParseHarmonyPatchFromBlob(
             CustomAttribute ca,
             ref string declTypeName,
@@ -2768,6 +2979,7 @@ namespace SilksongMobileAPI.CecilCore
             ref int methodTypeInt,
             List<string> argTypeNames)
         {
+            // Validate ECMA-335 CustomAttrib prolog (0x0001) and walk fixed constructor arguments
             byte[] blob = ca.GetBlob();
             if (blob == null || blob.Length < 4 || blob[0] != 1 || blob[1] != 0)
                 return;
@@ -2811,6 +3023,7 @@ namespace SilksongMobileAPI.CecilCore
                 {
                     if (pos + 4 <= blob.Length)
                     {
+                        // Encode empty Type[] explicitly as "__ZERO_ARGS__" so parameterless targets stay distinct from unspecified ones
                         int count = BitConverter.ToInt32(blob, pos);
                         pos += 4;
                         if (count == 0)
@@ -2841,6 +3054,10 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Strips assembly qualification from a serialized <see cref="Type"/> name and normalizes
+        /// nested type separators from <c>'/'</c> to <c>'+'</c>.
+        /// </summary>
         private static string NormalizeBlobTypeName(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return "";
@@ -2849,6 +3066,10 @@ namespace SilksongMobileAPI.CecilCore
             return clean.Replace('/', '+');
         }
 
+        /// <summary>
+        /// Reads an ECMA-335 <c>SerString</c> (<c>0xFF</c> for null, or compressed length + UTF-8 bytes)
+        /// from a custom attribute blob and advances <paramref name="pos"/>.
+        /// </summary>
         private static string ReadSerString(byte[] blob, ref int pos)
         {
             if (pos >= blob.Length) return null;
@@ -2864,6 +3085,9 @@ namespace SilksongMobileAPI.CecilCore
             return str;
         }
 
+        /// <summary>
+        /// Decodes an ECMA-335 variable-length (1-, 2-, or 4-byte) compressed unsigned integer from <paramref name="blob"/>.
+        /// </summary>
         private static int ReadCompressedUInt32(byte[] blob, ref int pos)
         {
             byte b0 = blob[pos++];
@@ -2882,6 +3106,10 @@ namespace SilksongMobileAPI.CecilCore
             return ((b0 & 0x1F) << 24) | (c1 << 16) | (c2 << 8) | c3;
         }
 
+        /// <summary>
+        /// Recursively traverses type specifications (<see cref="GenericInstanceType"/>, <see cref="ByReferenceType"/>,
+        /// <see cref="ArrayType"/>) and leaf references, redirecting shimmed types to <paramref name="mobileApiRef"/>.
+        /// </summary>
         private static void SanitizeTypeSpecAndSignature(TypeReference tr, AssemblyNameReference mobileApiRef)
         {
             if (tr == null) return;
@@ -2907,6 +3135,11 @@ namespace SilksongMobileAPI.CecilCore
             RedirectTypeReferenceIfShimmed(tr, mobileApiRef);
         }
 
+        /// <summary>
+        /// Walks all types, members, and IL method bodies in <paramref name="mod"/>, sanitizing shimmed type
+        /// references and rewriting incompatible PC/NS2.1/Harmony/Unity/AssetHelper/mod-specific IL patterns
+        /// to IRIS bridge methods and safe fallbacks.
+        /// </summary>
         private static int RewriteAllMethodBodies(string modName, ModuleDefinition mod, AssemblyNameReference mobileApiRef)
         {
             int count = 0;
@@ -2914,6 +3147,7 @@ namespace SilksongMobileAPI.CecilCore
 
             foreach (var td in GetAllTypesRecursive(mod.Types).ToArray())
             {
+                // Sanitize type-level signatures (base type, interfaces, fields, properties) before scanning method IL
                 if (td.BaseType != null)
                     SanitizeTypeSpecAndSignature(td.BaseType, mobileApiRef);
                 if (td.HasInterfaces)
@@ -2953,6 +3187,7 @@ namespace SilksongMobileAPI.CecilCore
                             if (frOp.DeclaringType != null)
                             {
                                 SanitizeTypeSpecAndSignature(frOp.DeclaringType, mobileApiRef);
+                                // Fix legacy ChangeFontByLanguage field name and redirect DateTime.UnixEpoch static field load
                                 if (frOp.DeclaringType.FullName == "ChangeFontByLanguage" && frOp.Name == "fontZH_TW")
                                 {
                                     frOp.Name = "fontZH";
@@ -3050,6 +3285,7 @@ namespace SilksongMobileAPI.CecilCore
                                 continue;
                             }
                         }
+                        // Stub MemoryExtensions.SequenceEqual/IndexOf(2): pop both span arguments and push true (1) or -1
                         if (declFull == "System.MemoryExtensions" && (mName == "SequenceEqual" || mName == "IndexOf") && mr.Parameters.Count == 2)
                         {
                             ins.OpCode = OpCodes.Pop;
@@ -3062,6 +3298,7 @@ namespace SilksongMobileAPI.CecilCore
                             count++;
                             continue;
                         }
+                        // Post-process ManagedAsset*.FromSceneAsset result in place via FixManagedSceneAssetInPlace
                         if (declFull.StartsWith("Silksong.AssetHelper.ManagedAssets.ManagedAsset", StringComparison.Ordinal) &&
                             mName == "FromSceneAsset" && mr.Parameters.Count == 2)
                         {
@@ -3077,6 +3314,7 @@ namespace SilksongMobileAPI.CecilCore
                                 continue;
                             }
                         }
+                        // Redirect AndroidSceneAssetRepacker, PharloomsGlory GetActiveScene, SteamInput glyphs, and ProcessStartInfo.ArgumentList
                         if (declFull == "Silksong.AssetHelper.Android.AndroidSceneAssetRepacker" &&
                             mName == "StartExtract" && mr.Parameters.Count == 3 && _assetHelperBridgeType != null)
                         {
@@ -3124,6 +3362,7 @@ namespace SilksongMobileAPI.CecilCore
                                 continue;
                             }
                         }
+                        // Strip string -> ReadOnlySpan<char> implicit conversion (Nop) and redirect Path.Join(ReadOnlySpan, ReadOnlySpan)
                         if (declFull == "System.String" && mName == "op_Implicit" && mr.Parameters.Count == 1 &&
                             mr.ReturnType != null && mr.ReturnType.FullName.IndexOf("ReadOnlySpan", StringComparison.Ordinal) >= 0)
                         {
@@ -3145,6 +3384,7 @@ namespace SilksongMobileAPI.CecilCore
                                 continue;
                             }
                         }
+                        // Rewrite scene asset address key returned by CatalogKeys.GetKeyForSceneAsset
                         if (declFull == "Silksong.AssetHelper.ManagedAssets.CatalogKeys" &&
                             mName == "GetKeyForSceneAsset" && mr.Parameters.Count == 2)
                         {
@@ -3183,6 +3423,7 @@ namespace SilksongMobileAPI.CecilCore
                         // 1. new Harmony(string id) / new Harmony() -> HarmonyBridge.CreateHarmony
                         if (ins.OpCode == OpCodes.Newobj && declFull == "HarmonyLib.Harmony" && mName == ".ctor")
                         {
+                                    // Append default inherit=true (ldc.i4.1) when calling the 1-arg generic overload
                             if (mr.Parameters.Count == 1)
                             {
                                 var createHarmony = _harmonyBridgeType.GetMethod("CreateHarmony", BindingFlags.Static | BindingFlags.Public);
@@ -3219,6 +3460,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             if (mName == "PatchAll" && mr.Parameters.Count == 0)
                             {
+                                // Prefer PatchAllByModName(harmony, modAsmName) so IRIS dispatches extracted metadata for this mod
                                 var mByMod = _harmonyBridgeType.GetMethod("PatchAllByModName", BindingFlags.Static | BindingFlags.Public);
                                 if (mByMod != null)
                                 {
@@ -3253,6 +3495,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                                 else if (m != null && mr.Parameters.Count == 1)
                                 {
+                                    // Supply null for the optional harmonyId parameter expected by the 2-arg bridge helper
                                     il.InsertBefore(ins, il.Create(OpCodes.Ldnull));
                                     i++;
                                     ins.OpCode = OpCodes.Call;
@@ -3263,6 +3506,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             else if (mName == "Patch")
                             {
+                                // Distinguish MethodInfo-based Patch(...) overloads from HarmonyMethod-based overloads by arg 1 type
                                 bool isMethodInfoOverload = mr.Parameters.Count >= 2 &&
                                     mr.Parameters[1].ParameterType != null &&
                                     mr.Parameters[1].ParameterType.FullName == "System.Reflection.MethodInfo";
@@ -3360,6 +3604,7 @@ namespace SilksongMobileAPI.CecilCore
                             {
                                 if (gimFr.GenericArguments.Count == 2)
                                 {
+                                // Route StaticFieldRefAccess<T> / <T, F> based on generic arity and ref-return vs delegate-return shape
                                     string helperName = null;
                                     if (mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.String")
                                         helperName = "FieldRefAccess";
@@ -3461,6 +3706,7 @@ namespace SilksongMobileAPI.CecilCore
                             var m = _harmonyBridgeType.GetMethod("GetPluginInfoInstance", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                         }
+                        // Bridge FormattableString.Invariant, AssemblyMetadataAttribute, BepInEx.Paths, TextInfo.ToTitleCase, and Enumerable.ToHashSet<T>
                         if (declFull == "System.FormattableString" && mName == "Invariant" && mr.Parameters.Count == 1)
                         {
                             var m = _harmonyBridgeType.GetMethod("FormattableStringInvariant", BindingFlags.Static | BindingFlags.Public);
@@ -3508,6 +3754,7 @@ namespace SilksongMobileAPI.CecilCore
                                     continue;
                                 }
                             }
+                            // Redirect Enumerable.TakeLast<T> to HarmonyBridge.EnumerableTakeLast<T>
                             else if (mName == "TakeLast" && mr.Parameters.Count == 2)
                             {
                                 var openM = _harmonyBridgeType.GetMethod("EnumerableTakeLast", BindingFlags.Static | BindingFlags.Public);
@@ -3522,6 +3769,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Redirect C# range slice RuntimeHelpers.GetSubArray<T> -> HarmonyBridge.GetSubArraySafe<T>
                         if (declFull == "System.Runtime.CompilerServices.RuntimeHelpers" && mName == "GetSubArray" &&
                             mr is GenericInstanceMethod gimSub && gimSub.GenericArguments.Count == 1 && mr.Parameters.Count == 2 && _harmonyBridgeType != null)
                         {
@@ -3536,6 +3784,7 @@ namespace SilksongMobileAPI.CecilCore
                                 continue;
                             }
                         }
+                        // Redirect NS2.1 Path.GetRelativePath and UnityEngine.Application.get_dataPath to safe Android bridges
                         if (declFull == "System.IO.Path" && mName == "GetRelativePath" && mr.Parameters.Count == 2 && _harmonyBridgeType != null)
                         {
                             var m = _harmonyBridgeType.GetMethod("PathGetRelativePath", BindingFlags.Static | BindingFlags.Public);
@@ -3546,6 +3795,7 @@ namespace SilksongMobileAPI.CecilCore
                             var m = _harmonyBridgeType.GetMethod("GetApplicationDataPathSafe", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                         }
+                        // Neutralize desktop-only Process.Start and FileSystemWatcher.EnableRaisingEvents calls
                         if (declFull == "System.Diagnostics.Process" && mName == "Start" && _harmonyBridgeType != null)
                         {
                             string pHelper = mr.Parameters.Count == 1
@@ -3562,6 +3812,7 @@ namespace SilksongMobileAPI.CecilCore
                             var m = _harmonyBridgeType.GetMethod("SetFileSystemWatcherEnableRaisingEventsSafe", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                         }
+                        // Rewrite newobj HarmonyMethod(...) overloads to HarmonyBridge.CreateHarmonyMethod* factory calls
                         if (declFull == "HarmonyLib.HarmonyMethod" && ins.OpCode == OpCodes.Newobj && mName == ".ctor" && mr.Parameters.Count > 0)
                         {
                             if (mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.Reflection.MethodInfo")
@@ -3576,6 +3827,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             else if (mr.Parameters.Count == 2 && mr.Parameters[0].ParameterType.FullName == "System.Type" && mr.Parameters[1].ParameterType.FullName == "System.String")
                             {
+                                // Supply null for the optional Type[] parameters argument expected by CreateHarmonyMethodFromType(Type, string, Type[])
                                 var m = _harmonyBridgeType.GetMethod("CreateHarmonyMethodFromType", BindingFlags.Static | BindingFlags.Public);
                                 if (m != null)
                                 {
@@ -3598,6 +3850,7 @@ namespace SilksongMobileAPI.CecilCore
                                 if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                             }
                         }
+                        // Replace direct newobj ToolItemSkill/ToolItemBasic/ToolCrest() with ScriptableObject.CreateInstance<T>()
                         if (ins.OpCode == OpCodes.Newobj && mName == ".ctor" && mr.Parameters.Count == 0 &&
                             (declFull == "ToolItemSkill" || declFull == "ToolItemBasic" || declFull == "ToolCrest"))
                         {
@@ -3669,6 +3922,7 @@ namespace SilksongMobileAPI.CecilCore
                                 if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                             }
                         }
+                        // Route ToolItemManager.get_IsChangingActiveState and InControl input providers through HarmonyBridge safe wrappers
                         if (declFull == "ToolItemManager" && mName == "get_IsChangingActiveState" && mr.Parameters.Count == 0 && _harmonyBridgeType != null)
                         {
                             var m = _harmonyBridgeType.GetMethod("ToolItemManager_GetIsChangingActiveState", BindingFlags.Static | BindingFlags.Public);
@@ -3704,6 +3958,7 @@ namespace SilksongMobileAPI.CecilCore
                                 if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                             }
                         }
+                        // Shim .NET Standard 2.1 Math.Clamp overloads missing from older Unity profiles
                         if (declFull == "System.Math" && mName == "Clamp" && mr.Parameters.Count == 3 && _harmonyBridgeType != null)
                         {
                             string p0 = mr.Parameters[0].ParameterType.FullName;
@@ -3718,6 +3973,7 @@ namespace SilksongMobileAPI.CecilCore
                                 if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                             }
                         }
+                        // Shim .NET Standard 2.1 System.String overloads (char/StringComparison/Join/Trim/Split/Replace)
                         if (declFull == "System.String" && _harmonyBridgeType != null && (ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt))
                         {
                             string strHelper = null;
@@ -3783,6 +4039,7 @@ namespace SilksongMobileAPI.CecilCore
                                 if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                             }
                         }
+                        // Shim ConditionalWeakTable<TKey, TValue>.AddOrUpdate, generic Enum.Parse<T>, and non-generic Enum.TryParse(Type, ...)
                         if (declFull.StartsWith("System.Runtime.CompilerServices.ConditionalWeakTable`2", StringComparison.Ordinal) &&
                             mName == "AddOrUpdate" && mr.Parameters.Count == 2 &&
                             mr.DeclaringType is GenericInstanceType cwtGit && cwtGit.GenericArguments.Count == 2 &&
@@ -3846,6 +4103,7 @@ namespace SilksongMobileAPI.CecilCore
                                 if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                             }
                         }
+                        // Shim Collider2D.CreateMesh(3) and ColorUtility.ToHtmlStringRGB/RGBA
                         if (declFull == "UnityEngine.Collider2D" && mName == "CreateMesh" && mr.Parameters.Count == 3 &&
                             mr.Parameters[0].ParameterType.FullName == "System.Boolean" &&
                             mr.Parameters[1].ParameterType.FullName == "System.Boolean" &&
@@ -3895,8 +4153,10 @@ namespace SilksongMobileAPI.CecilCore
                                 string helperName = mName == "GetCustomAttribute" ? "GetCustomAttributeByTypeSafe"
                                                   : (mName == "GetCustomAttributes" ? "GetCustomAttributesByTypeSafe" : "IsDefinedSafe");
                                 var helper = _harmonyBridgeType.GetMethod(helperName, BindingFlags.Static | BindingFlags.Public);
+                            // Dispatch matched FsmUtil overload to PlayMakerHybridCLRBridge helper
                                 if (helper != null)
                                 {
+                                    // Append default inherit=true (ldc.i4.1) when calling the 2-arg non-generic overload
                                     if (mr.Parameters.Count == 2)
                                     {
                                         il.InsertBefore(ins, il.Create(OpCodes.Ldc_I4_1));
@@ -4036,6 +4296,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             else
                             {
+                                // Push Dup of ManagedAsset instance to pre-bind handle before calling original Load()
                                 var preBindMi = _assetHelperBridgeType.GetMethod("EnsureManagedAssetBoundBeforeLoad", BindingFlags.Static | BindingFlags.Public);
                                 if (preBindMi != null)
                                 {
@@ -4046,6 +4307,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // 7z. Bridge AssetHelper v1.2.x ManagedAsset<T>.Load() / get_IsLoaded() & pre-bind ManagedAssetBase<T>.Load()
                         if ((declFull.StartsWith("Silksong.AssetHelper.ManagedAssets.ManagedAssetBase`1", StringComparison.Ordinal) ||
                              declFull.StartsWith("Silksong.AssetHelper.ManagedAssets.ManagedAsset`1", StringComparison.Ordinal)) &&
                             mName == "get_IsLoaded" && mr.Parameters.Count == 0 && _assetHelperBridgeType != null)
@@ -4059,6 +4321,7 @@ namespace SilksongMobileAPI.CecilCore
                                 continue;
                             }
                         }
+                        // Duplicate instantiated GameObject on stack and notify AssetHelperBridge.OnManagedAssetInstantiated
                         if (declFull == "Silksong.AssetHelper.ManagedAssets.ManagedAssetExtensions" &&
                             mName == "InstantiateAsset" && _assetHelperBridgeType != null)
                         {
@@ -4073,6 +4336,7 @@ namespace SilksongMobileAPI.CecilCore
                                 count++;
                             }
                         }
+                        // Guard UnityEngine.Object.DestroyImmediate and mod-specific synchronous Object.Destroy calls
                         if (declFull == "UnityEngine.Object" && mName == "DestroyImmediate" && mr.Parameters.Count == 1 && _assetHelperBridgeType != null)
                         {
                             var safeDesImmMi = _assetHelperBridgeType.GetMethod("SafeDestroyImmediateUnityObject", BindingFlags.Static | BindingFlags.Public);
@@ -4142,6 +4406,7 @@ namespace SilksongMobileAPI.CecilCore
                                 if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                             }
                         }
+                        // Bridge Unity 6 AudioSource, AssetBundle, InputField, AppDomain, BepInEx.Hook, Canvas, Collider2D, and Input APIs
                         if (declFull == "UnityEngine.AudioSource" && mName == "set_volume" && mr.Parameters.Count == 1 && _assetHelperBridgeType != null)
                         {
                             var m = _assetHelperBridgeType.GetMethod("SetAudioSourceVolumeSafe", BindingFlags.Static | BindingFlags.Public);
@@ -4202,6 +4467,7 @@ namespace SilksongMobileAPI.CecilCore
                             var m = _harmonyBridgeType.GetMethod("GetColliderDistanceIsOverlapped", BindingFlags.Static | BindingFlags.Public);
                             if (m != null)
                             {
+                                // Dereference the managed ref ColliderDistance2D on stack (ldobj) before passing by value to bridge helper
                                 ins.OpCode = OpCodes.Ldobj;
                                 ins.Operand = mr.DeclaringType;
                                 var callIns = il.Create(OpCodes.Call, mod.ImportReference(m));
@@ -4217,6 +4483,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             if (mName.StartsWith("get_", StringComparison.Ordinal) && mr.Parameters.Count == 0)
                             {
+                                // Strip "get_" prefix to obtain PlayerData field name and redirect to GetPlayerDataField<T>(fieldName)
                                 string pdField = mName.Substring(4);
                                 var openGet = _harmonyBridgeType.GetMethod("GetPlayerDataField", BindingFlags.Static | BindingFlags.Public);
                                 if (openGet != null)
@@ -4233,6 +4500,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             else if (mName.StartsWith("set_", StringComparison.Ordinal) && mr.Parameters.Count == 1)
                             {
+                                // Strip "set_" prefix and push fieldName onto stack before SetPlayerDataField<T>(value, fieldName)
                                 string pdField = mName.Substring(4);
                                 var openSet = _harmonyBridgeType.GetMethod("SetPlayerDataField", BindingFlags.Static | BindingFlags.Public);
                                 if (openSet != null)
@@ -4248,6 +4516,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Rewrite PrepatcherPlugin delegate constructors (to Func<,,,>) and add_On/remove_On events to HarmonyBridge.RegisterPrepatcherEvent
                         if (declFull.StartsWith("PrepatcherPlugin.", StringComparison.Ordinal))
                         {
                             if (ins.OpCode == OpCodes.Newobj && mName == ".ctor" && mr.Parameters.Count == 2 &&
@@ -4256,6 +4525,7 @@ namespace SilksongMobileAPI.CecilCore
                                 instrs[i - 1].Operand is MethodReference handlerMr &&
                                 handlerMr.Parameters.Count == 3)
                             {
+                                // Map 3-arg handler method pointer delegate to standard System.Func<T1, T2, T3, TResult>
                                 var openFuncCtor = typeof(Func<,,,>).GetConstructors().FirstOrDefault();
                                 if (openFuncCtor != null)
                                 {
@@ -4276,6 +4546,7 @@ namespace SilksongMobileAPI.CecilCore
                             else if ((mName.StartsWith("add_On", StringComparison.Ordinal) || mName.StartsWith("remove_On", StringComparison.Ordinal)) &&
                                      mr.Parameters.Count == 1 && mr.ReturnType.FullName == "System.Void")
                             {
+                                // Push "{DeclaringType}::{add/remove_On*}" event key onto stack and call RegisterPrepatcherEvent(handler, key)
                                 var regMethod = _harmonyBridgeType.GetMethod("RegisterPrepatcherEvent", BindingFlags.Static | BindingFlags.Public);
                                 if (regMethod != null)
                                 {
@@ -4413,6 +4684,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             if (mr is GenericInstanceMethod gimRes && gimRes.GenericArguments.Count == 1 && mr.Parameters.Count == 1)
                             {
+                                // Replace generic Resources.GetBuiltinResource<T>(name) with GetBuiltinResourceGenericSafe<T>(name)
                                 var openHelper = _harmonyBridgeType.GetMethod("GetBuiltinResourceGenericSafe", BindingFlags.Static | BindingFlags.Public);
                                 if (openHelper != null)
                                 {
@@ -4427,6 +4699,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             else if (!mr.IsGenericInstance && mr.Parameters.Count == 2)
                             {
+                                // Replace non-generic Resources.GetBuiltinResource(type, name) with GetBuiltinResourceSafe(type, name)
                                 var m = _harmonyBridgeType.GetMethod("GetBuiltinResourceSafe", BindingFlags.Static | BindingFlags.Public);
                                 if (m != null)
                                 {
@@ -4472,12 +4745,15 @@ namespace SilksongMobileAPI.CecilCore
                         var dispatchManaged = _harmonyBridgeType.GetMethod("DispatchManagedZeroArgPostfix", BindingFlags.Static | BindingFlags.Public);
                         if (dispatchManaged != null)
                         {
+                            // Expand short branches before replacing each Ret with DispatchManagedZeroArgPostfix(mKey, thisOrNull) + Ret
                             var importedDispatch = mod.ImportReference(dispatchManaged);
                             string mKey = $"{td.FullName.Replace('/', '+')}::{md.Name}()";
+                            // Prepend early-return guard: if (this.source == null) return;
                             for (int k = 0; k < instrs.Count; k++)
                             {
                                 ExpandShortBranchIfNeeded(instrs[k]);
                             }
+                            // Prepend early-return guard: if (DiveEffect.Dive == null) return;
                             for (int k = 0; k < instrs.Count; k++)
                             {
                                 var retIns = instrs[k];
@@ -4508,6 +4784,7 @@ namespace SilksongMobileAPI.CecilCore
                     }
                     else if (td.FullName == "Awakened_Grand_Mother_Silk.Source.AssetManager" && _assetHelperBridgeType != null)
                     {
+                        // Pass typeof(AssetManager) via ldtoken+GetTypeFromHandle to Initialize/Unload bridges
                         var getTypeFromHandle = typeof(Type).GetMethod("GetTypeFromHandle", BindingFlags.Static | BindingFlags.Public);
                         if (md.Name == "ManuallyLoadBundles" && md.Parameters.Count == 0)
                         {
@@ -4559,6 +4836,7 @@ namespace SilksongMobileAPI.CecilCore
                         var getTypeFromHandle = typeof(Type).GetMethod("GetTypeFromHandle", BindingFlags.Static | BindingFlags.Public);
                         if (md.Name == "OnFsmEnabled" && md.Parameters.Count == 1 && getTypeFromHandle != null && instrs.Count > 0)
                         {
+                            // Prepend PrePrimedSentinelOnFsmEnabled(this, typeof(PrimedSentinel)) at method entry
                             var preFsmMi = _assetHelperBridgeType.GetMethod("PrePrimedSentinelOnFsmEnabled", BindingFlags.Static | BindingFlags.Public);
                             if (preFsmMi != null)
                             {
@@ -4572,10 +4850,12 @@ namespace SilksongMobileAPI.CecilCore
                         }
                         else if (md.Name == "OnFSMStateEntered" && md.Parameters.Count == 1)
                         {
+                            // Replace synchronous Object.Destroy in OnFSMStateEntered with SafeDisableWatcherStunControlFsm
                             var safeDisMi = _assetHelperBridgeType.GetMethod("SafeDisableWatcherStunControlFsm", BindingFlags.Static | BindingFlags.Public);
                             if (safeDisMi != null)
                             {
                                 var safeDisRef = mod.ImportReference(safeDisMi);
+                            // Redirect Dictionary/IReadOnlyDictionary<string, ValueTuple<...>> operations to pre-AOT SafeDict* helpers
                                 for (int k = 0; k < instrs.Count; k++)
                                 {
                                     if (instrs[k].OpCode == OpCodes.Call && instrs[k].Operand is MethodReference mr &&
@@ -4590,12 +4870,14 @@ namespace SilksongMobileAPI.CecilCore
                         }
                         else if (md.Name == "FixedUpdate" && md.Parameters.Count == 0 && getTypeFromHandle != null)
                         {
+                            // Mutate every Ret in FixedUpdate to call PostPrimedSentinelFixedUpdate(typeof(PrimedSentinel)) before returning
                             var postFixedMi = _assetHelperBridgeType.GetMethod("PostPrimedSentinelFixedUpdate", BindingFlags.Static | BindingFlags.Public);
                             if (postFixedMi != null)
                             {
                                 var importedTypeFromHandle = mod.ImportReference(getTypeFromHandle);
                                 var importedPostFixed = mod.ImportReference(postFixedMi);
                                 for (int k = 0; k < instrs.Count; k++) ExpandShortBranchIfNeeded(instrs[k]);
+                        // Allow skill hit reporting on any crest by forcing IsWeaverEquipped() -> true
                                 for (int k = 0; k < instrs.Count; k++)
                                 {
                                     var retIns = instrs[k];
@@ -4615,6 +4897,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                         else if (md.Name == "deathReset" && md.Parameters.Count == 0 && getTypeFromHandle != null && instrs.Count > 0)
                         {
+                            // Prepend PrePrimedSentinelDeathReset(typeof(PrimedSentinel)) at method entry
                             var preDeathMi = _assetHelperBridgeType.GetMethod("PrePrimedSentinelDeathReset", BindingFlags.Static | BindingFlags.Public);
                             if (preDeathMi != null)
                             {
@@ -4630,10 +4913,12 @@ namespace SilksongMobileAPI.CecilCore
                              (td.Name.StartsWith("<ForceNextState>", StringComparison.Ordinal) || td.Name.StartsWith("<scheduleNextState>", StringComparison.Ordinal)) &&
                              md.Name == "MoveNext" && _assetHelperBridgeType != null)
                     {
+                        // Guard FSM state transitions inside ForceNextState/scheduleNextState coroutines via PrimedSentinelSafeSetState
                         var safeSetStateMi = _assetHelperBridgeType.GetMethod("PrimedSentinelSafeSetState", BindingFlags.Static | BindingFlags.Public);
                         if (safeSetStateMi != null)
                         {
                             var safeSetStateRef = mod.ImportReference(safeSetStateMi);
+                    // 19a. Rewrite PC Addressables platform folder string "StandaloneWindows64" -> "Android" (fixes Final Judge Lava Rock bundle lookup & RevoltAndDevotion)
                             for (int k = 0; k < instrs.Count; k++)
                             {
                                 if ((instrs[k].OpCode == OpCodes.Call || instrs[k].OpCode == OpCodes.Callvirt) &&
@@ -4755,6 +5040,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ldfld, sourceField);
                             il.Emit(OpCodes.Brfalse_S, lblRet);
 
+                            // Start: record initialVolume = source.volume and clear fading flag
                             if (md.Name == "Start")
                             {
                                 il.Emit(OpCodes.Ldarg_0);
@@ -4767,6 +5053,7 @@ namespace SilksongMobileAPI.CecilCore
                                 il.Emit(OpCodes.Ldc_I4_0);
                                 il.Emit(OpCodes.Stfld, fadingField);
                             }
+                            // OnEnable: restore source.volume = initialVolume and clear fading flag
                             else if (md.Name == "OnEnable")
                             {
                                 il.Emit(OpCodes.Ldarg_0);
@@ -4779,6 +5066,7 @@ namespace SilksongMobileAPI.CecilCore
                                 il.Emit(OpCodes.Ldc_I4_0);
                                 il.Emit(OpCodes.Stfld, fadingField);
                             }
+                            // StartFadeout: reset source.volume = initialVolume and set fading flag = true
                             else if (md.Name == "StartFadeout")
                             {
                                 il.Emit(OpCodes.Ldarg_0);
@@ -4803,6 +5091,7 @@ namespace SilksongMobileAPI.CecilCore
                         var sourceField = td.Fields.FirstOrDefault(f => f.Name == "source" && f.FieldType.FullName == "UnityEngine.AudioSource");
                         if (sourceField != null)
                         {
+                            // Expand short branches first so injected Begin/End calls never overflow 8-bit branch offsets
                             for (int k = 0; k < instrs.Count; k++)
                                 ExpandShortBranchIfNeeded(instrs[k]);
                             var first = instrs[0];
@@ -4895,6 +5184,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Disable BossKit.World.Shelf.get_Active (returns false) to skip loading unrepacked PC bundles
                         if (td.FullName == "BossKit.World.Shelf" && md.Name == "get_Active" && md.Parameters.Count == 0)
                         {
                             md.Body.Instructions.Clear();
@@ -4914,6 +5204,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             count++;
                         }
+                        // Clear BossKit.Fight.SharpDrawing rendering passes and return EmptyCoroutine from FinishLater
                         else if (td.FullName == "BossKit.Fight.SharpDrawing")
                         {
                             if (md.Name == ".cctor" || md.Name == "LateUpdate" || md.Name == "Start" || md.Name == "Prepare" || md.Name == "Begin" || md.Name == "Finish")
@@ -4938,6 +5229,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Clear BossKit.Core.Repaint and Bonemaster.World.Cylinder heavy per-frame/audio-thread callbacks
                         else if (td.FullName == "BossKit.Core.Repaint")
                         {
                             if (md.Name == "LateUpdate" || md.Name == "Start" || md.Name == "Begin" || md.Name == "Finish")
@@ -4960,6 +5252,7 @@ namespace SilksongMobileAPI.CecilCore
                                 count++;
                             }
                         }
+                        // Stub Silhouette.Of -> null, Spray.BodyPoints -> empty array, and Recolour methods -> null/void
                         else if (td.FullName == "Bonemaster.Boss.Silhouette" && md.Name == "Of")
                         {
                             md.Body.Instructions.Clear();
@@ -5002,6 +5295,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             count++;
                         }
+                        // BossKit.Core.Shake: strip static ctor and delegate Shortened() to BonemasterShakeShortened
                         else if (td.FullName == "BossKit.Core.Shake" && _assetHelperBridgeType != null)
                         {
                             if (md.Name == ".cctor")
@@ -5028,6 +5322,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // BossKit.Fight.LensCloud: bridge Throw/ClearAll and stub LateUpdate/Start
                         else if (td.FullName == "BossKit.Fight.LensCloud" && md.Name == "Throw" && md.Parameters.Count == 2 && _assetHelperBridgeType != null)
                         {
                             var throwMi = _assetHelperBridgeType.GetMethod("BonemasterLensCloudThrow", BindingFlags.Static | BindingFlags.Public);
@@ -5067,6 +5362,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             count++;
                         }
+                        // Disable HkCore.PlayerDataOverlay.RedirectHkFieldUsers and sync EnsureSlot/Set back to native PlayerData
                         else if (td.FullName == "HkCore.PlayerDataOverlay" && md.Name == "RedirectHkFieldUsers")
                         {
                             md.Body.Instructions.Clear();
@@ -5092,6 +5388,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Route HkToolRefills.Init and HkBossLoader.GodseekerMode.Init through AssetHelperBridge
                         else if (td.FullName == "HkCore.HkToolRefills" && md.Name == "Init" && md.Parameters.Count == 1 && _assetHelperBridgeType != null)
                         {
                             var trInitMi = _assetHelperBridgeType.GetMethod("HkCoreToolRefillsInitBridge", BindingFlags.Static | BindingFlags.Public);
@@ -5120,6 +5417,7 @@ namespace SilksongMobileAPI.CecilCore
                                 count++;
                             }
                         }
+                        // Replace System.Globalization.TextInfo.ToTitleCase calls in HkLanguage with IL2CPP-safe TextInfoToTitleCaseSafe
                         else if (td.FullName == "HkCore.HkLanguage" && _assetHelperBridgeType != null)
                         {
                             var tcMi = _assetHelperBridgeType.GetMethod("TextInfoToTitleCaseSafe", BindingFlags.Static | BindingFlags.Public);
@@ -5140,6 +5438,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Force shader loader coroutine to select GraphicsDeviceType.Vulkan (21 -> "glvk") on Android
                         else if (td.FullName == "HkCore.HkScenes/<LoadShaders>d__63" && md.Name == "MoveNext")
                         {
                             for (int k = 0; k < instrs.Count; k++)
@@ -5153,6 +5452,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // BossKit SpriteProp/Prop: stub FitHurt, bridge Outline/Show/Turn, and strip ValueTuple fields in .ctor/Update
                         else if (td.FullName == "BossKit.Fight.Prop" && md.Name == "FitHurt" && md.ReturnType.FullName == "System.Void")
                         {
                             md.Body.Instructions.Clear();
@@ -5231,6 +5531,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                         else if (td.FullName == "BossKit.Fight.SpriteProp" && md.Name == "Update" && md.Parameters.Count == 0 && _assetHelperBridgeType != null)
                         {
+                            // Replace the inline turning->Place sequence with BonemasterSpritePropStepTurn(this) while preserving branch targets
                             var stepTurnMi = _assetHelperBridgeType.GetMethod("BonemasterSpritePropStepTurn", BindingFlags.Static | BindingFlags.Public);
                             if (stepTurnMi != null)
                             {
@@ -5277,6 +5578,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Neutralize Bonemaster ImpactFrame and widen ValueTuple fields to System.Object to avoid stripped ValueTuple types
                         else if (td.FullName == "Bonemaster.Boss.ImpactFrame" || td.FullName.StartsWith("Bonemaster.Boss.ImpactFrame/", StringComparison.Ordinal))
                         {
                             foreach (var fd in td.Fields)
@@ -5306,6 +5608,7 @@ namespace SilksongMobileAPI.CecilCore
                                 count++;
                             }
                         }
+                        // Force Bonemaster Corpse progression checks ("defeatedAntQueen", "hasNeedolinMemoryPowerup") to evaluate true
                         else if ((td.FullName == "Bonemaster.World.Corpse" && md.Name == "Entry") ||
                                  (td.FullName.StartsWith("Bonemaster.World.Corpse/<Lay>d__", StringComparison.Ordinal) && md.Name == "MoveNext"))
                         {
@@ -5318,6 +5621,7 @@ namespace SilksongMobileAPI.CecilCore
                                     instrs[k + 1].Operand is MethodReference gbm &&
                                     gbm.Name == "GetBool")
                                 {
+                                // Stack has: [hm, dir, attackType, specialType] -> pop 4, push 0 (false)
                                     instrs[k].OpCode = OpCodes.Pop;
                                     instrs[k].Operand = null;
                                     instrs[k + 1].OpCode = OpCodes.Ldc_I4_1;
@@ -5326,6 +5630,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Patch Bonemaster default config bindings ("Hero" -> "Stock", SharpDrawings=false, AlwaysHis/Abandoned=true)
                         else if (td.FullName == "Bonemaster.Settings" && md.Name == "Bind")
                         {
                             for (int k = 0; k < instrs.Count; k++)
@@ -5362,6 +5667,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Disable BossKit Title.WantBig and Clock/Hitches.Update
                         else if (td.FullName == "BossKit.Fight.Title" && md.Name == "WantBig" && md.Parameters.Count == 0)
                         {
                             md.Body.Instructions.Clear();
@@ -5378,6 +5684,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             count++;
                         }
+                        // Route BossKit/ThirdAcolyte Borrow bundle lookup/open calls to fast AssetHelperBridge helpers and stub coroutine preloaders
                         else if ((td.FullName == "BossKit.World.Borrow" || td.FullName == "ThirdAcolyte.World.Borrow") && md.Name == "FindLoaded" && md.Parameters.Count == 1 && _assetHelperBridgeType != null)
                         {
                             var findLoadedMi = _assetHelperBridgeType.GetMethod("BonemasterBorrowFindLoaded", BindingFlags.Static | BindingFlags.Public);
@@ -5427,6 +5734,7 @@ namespace SilksongMobileAPI.CecilCore
                                 count++;
                             }
                         }
+                        // Bridge BossKit.World.Words localization storage methods (Set/Get/Has) and clear .cctor
                         else if (td.FullName == "BossKit.World.Words" && _assetHelperBridgeType != null)
                         {
                             if (md.Name == ".cctor")
@@ -5486,6 +5794,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Bridge BossKit.Fight.Machines FSM hooks (On, OnHit, OnFsmStart, OnHitPrefix) and clear .cctor
                         else if (td.FullName == "BossKit.Fight.Machines" && _assetHelperBridgeType != null)
                         {
                             if (md.Name == ".cctor")
@@ -5557,6 +5866,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Bridge BossKit.Fight.Title display helpers (Set, Get, ShowBig) and clear .cctor
                         else if (td.FullName == "BossKit.Fight.Title" && _assetHelperBridgeType != null)
                         {
                             if (md.Name == ".cctor")
@@ -5614,6 +5924,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Bridge BossKit/ThirdAcolyte Pictures, DrawingCrop, Pool, Sound, Library, Spray, Cutout, GpuCopy, and HeartDeath helpers
                         else if ((td.FullName == "BossKit.Core.Pictures" || td.FullName == "ThirdAcolyte.Core.Pictures") && md.Name == "Find" && md.Parameters.Count == 2 && _assetHelperBridgeType != null)
                         {
                             var picFindMi = _assetHelperBridgeType.GetMethod("BonemasterPicturesFind", BindingFlags.Static | BindingFlags.Public);
@@ -5759,6 +6070,7 @@ namespace SilksongMobileAPI.CecilCore
                                     gim.Name == "FindObjectsOfTypeAll" && gim.DeclaringType != null &&
                                     gim.DeclaringType.FullName == "UnityEngine.Resources" && gim.GenericArguments.Count == 1)
                                 {
+                                    // Map each cached Unity/tk2d asset type to its pre-warmed AssetHelperBridge array getter
                                     string gaName = gim.GenericArguments[0].FullName;
                                     string bridgeHelperName = null;
                                     if (gaName == "UnityEngine.Material") bridgeHelperName = "BonemasterGetCachedMaterialsArray";
@@ -5786,6 +6098,7 @@ namespace SilksongMobileAPI.CecilCore
                     // and prevent custom Sprint FSM / HeavyFinisher crash on Grand Reed & multi-hit combos.
                     if (td.FullName == "WeaverCrestMod.WeaverProgression")
                     {
+                        // Suppress tutorial prompt queueing/ticking so mobile HUD stays clean
                         if (md.Name == "QueueLearnedPrompt" || md.Name == "TickLearnedPrompts")
                         {
                             md.Body.Instructions.Clear();
@@ -5794,6 +6107,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             count++;
                         }
+                        // Force all Weaver crest/skill progression checks to return true (unlocked)
                         else if ((md.Name == "Earned" ||
                                   md.Name == "get_SilkWaltzEarned" ||
                                   md.Name == "get_PhantomDiveEarned" ||
@@ -5826,6 +6140,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                         }
                     }
+                    // Mark Weaver knowledge relic as already learned and disable PurgeFromSave / SprintStateRegistry.Apply
                     if (td.FullName == "WeaverCrestMod.WeaverKnowledgeRelic" &&
                         md.Name == "get_Learned" && md.Parameters.Count == 0 && md.ReturnType.FullName == "System.Boolean")
                     {
@@ -5857,6 +6172,7 @@ namespace SilksongMobileAPI.CecilCore
                     }
                     if (td.FullName == "WeaverCrestMod.WeaverCombat")
                     {
+                        // Stub out synchronous warmup ticks, voice resolution, and crash-prone HeavyFinisher/CrossSlash interruption
                         if ((md.Name == "TickAssetWarmup" ||
                              md.Name == "InstallAssetWarmupHooks" ||
                              md.Name == "ResolveChargedSlashVoice" ||
@@ -5870,6 +6186,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             count++;
                         }
+                        // Report no pending warmup and disable dash-collision attack triggers
                         else if ((md.Name == "get_HasPendingAssetWarmup" ||
                                   md.Name == "TryStartDashCollisionAttackFromRunInput" ||
                                   md.Name == "TryStartDashCollisionAttack") &&
@@ -5882,6 +6199,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             count++;
                         }
+                        // Route Weaver asset bundle loading and enemy name checks through AssetHelperBridge
                         else if (md.Name == "GetAllOutBundle" && md.Parameters.Count == 2 && _assetHelperBridgeType != null)
                         {
                             var getBundleMi = _assetHelperBridgeType.GetMethod("WeaverGetAllOutBundle", BindingFlags.Static | BindingFlags.Public);
@@ -5926,6 +6244,7 @@ namespace SilksongMobileAPI.CecilCore
                                 count++;
                             }
                         }
+                        // Ensure Cross Slash audio/visual clips are preloaded before every return path of EnsureCrossSlashZoneAssets
                         else if (md.Name == "EnsureCrossSlashZoneAssets" && md.Parameters.Count == 0 && _assetHelperBridgeType != null)
                         {
                             var ensureClipsMi = _assetHelperBridgeType.GetMethod("EnsureWeaverCrossSlashClipsReady", BindingFlags.Static | BindingFlags.Public);
@@ -5942,6 +6261,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Write input center (arg1) to out parameter (arg2) via stobj and return fixed 5.8f capture radius
                         else if (md.Name == "ResolveCrossSlashCaptureCircle" && md.Parameters.Count == 2 && md.ReturnType.FullName == "System.Single")
                         {
                             md.Body.Instructions.Clear();
@@ -5954,6 +6274,7 @@ namespace SilksongMobileAPI.CecilCore
                             il.Emit(OpCodes.Ret);
                             count++;
                         }
+                        // Bypass IsWeaverEquipped() checks in skill starters by rewriting calls to ldc.i4.1 (true)
                         else if (md.Name == "TryStartCrossSlashSkill" ||
                                  md.Name == "TryStartPhantomDiveSkill" ||
                                  md.Name == "TryStartBrutalSmashSkill" ||
@@ -5964,6 +6285,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             for (int k = 0; k < instrs.Count; k++)
                             {
+                            // Rewrite IsWeaverEquipped() call to constant true (ldc.i4.1)
                                 if (instrs[k].OpCode == OpCodes.Call &&
                                     instrs[k].Operand is MethodReference cmr &&
                                     cmr.Name == "IsWeaverEquipped" &&
@@ -5981,6 +6303,7 @@ namespace SilksongMobileAPI.CecilCore
                     {
                         for (int k = 0; k < instrs.Count; k++)
                         {
+                            // Force IsWeaverEquipped() -> true inside skill coroutine MoveNext() state machines
                             if (instrs[k].OpCode == OpCodes.Call &&
                                 instrs[k].Operand is MethodReference cmr &&
                                 cmr.Name == "IsWeaverEquipped" &&
@@ -6016,6 +6339,7 @@ namespace SilksongMobileAPI.CecilCore
                                 instrs[k].Operand = null;
                                 count++;
                             }
+                            // Keep crossSlashInvulnerablePhase enabled (replace ldc.i4.0 store with ldc.i4.1)
                             else if (k > 0 &&
                                      instrs[k].OpCode == OpCodes.Stfld &&
                                      instrs[k].Operand is FieldReference cfr &&
@@ -6098,6 +6422,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             if (md.Name == "Draw" && md.Parameters.Count == 2 && _assetHelperBridgeType != null)
                             {
+                                // Redirect HistoryPage.Draw -> AssetHelperBridge.BossRushHistoryDraw(arg0, arg1)
                                 var bridgeMi = _assetHelperBridgeType.GetMethod("BossRushHistoryDraw", BindingFlags.Static | BindingFlags.Public);
                                 if (bridgeMi != null)
                                 {
@@ -6115,6 +6440,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             else if (md.Name == "Build" && md.Parameters.Count == 1 && _assetHelperBridgeType != null)
                             {
+                                // Redirect HistoryPage.Build -> AssetHelperBridge.BossRushHistoryBuild(arg0)
                                 var bridgeMi = _assetHelperBridgeType.GetMethod("BossRushHistoryBuild", BindingFlags.Static | BindingFlags.Public);
                                 if (bridgeMi != null)
                                 {
@@ -6134,6 +6460,7 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             if (md.Name == "BuildTotals" && md.Parameters.Count == 2 && _assetHelperBridgeType != null)
                             {
+                                // Redirect StatsPages.BuildTotals -> AssetHelperBridge.BossRushStatsBuildTotals(arg0, arg1)
                                 var bridgeMi = _assetHelperBridgeType.GetMethod("BossRushStatsBuildTotals", BindingFlags.Static | BindingFlags.Public);
                                 if (bridgeMi != null)
                                 {
@@ -6151,6 +6478,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             else if (md.Name == "BuildBosses" && md.Parameters.Count == 1 && _assetHelperBridgeType != null)
                             {
+                                // Redirect StatsPages.BuildBosses -> AssetHelperBridge.BossRushStatsBuildBosses(arg0)
                                 var bridgeMi = _assetHelperBridgeType.GetMethod("BossRushStatsBuildBosses", BindingFlags.Static | BindingFlags.Public);
                                 if (bridgeMi != null)
                                 {
@@ -6167,6 +6495,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                             else if (md.Name == "DrawTable" && md.Parameters.Count == 2 && _assetHelperBridgeType != null)
                             {
+                                // Redirect StatsPages.DrawTable -> AssetHelperBridge.BossRushStatsDrawTable(arg0, arg1)
                                 var bridgeMi = _assetHelperBridgeType.GetMethod("BossRushStatsDrawTable", BindingFlags.Static | BindingFlags.Public);
                                 if (bridgeMi != null)
                                 {
@@ -6234,6 +6563,7 @@ namespace SilksongMobileAPI.CecilCore
                                     gimProj.GenericArguments.Count == 1 &&
                                     gimProj.GenericArguments[0].Name == "IProjectile")
                                 {
+                                    // Pop receiver and all call arguments, then push null instead of resolving IProjectile
                                     int pCount = gimProj.Parameters.Count;
                                     instrs[k].OpCode = OpCodes.Pop; // pop 'this' or bool
                                     instrs[k].Operand = null;
@@ -6369,6 +6699,7 @@ namespace SilksongMobileAPI.CecilCore
                             count++;
                         }
                     }
+                    // Guard PharloomsGlory.Plugin.OnSceneLoaded with ShouldSkipPharloomsGlorySceneLoaded(scene, mode)
                     if (td.FullName == "PharloomsGlory.Plugin" && md.Name == "OnSceneLoaded" && md.Parameters.Count == 2 && _assetHelperBridgeType != null)
                     {
                         var skipScMi = _assetHelperBridgeType.GetMethod("ShouldSkipPharloomsGlorySceneLoaded", BindingFlags.Static | BindingFlags.Public);
@@ -6383,6 +6714,7 @@ namespace SilksongMobileAPI.CecilCore
                             count++;
                         }
                     }
+                    // Redirect PharloomsGlory AssetManager loading and filter loaded assets before GetAsset returns
                     if (td.FullName == "PharloomsGlory.Managers.AssetManager" && _assetHelperBridgeType != null)
                     {
                         if (md.Name == "get_IsLoaded" && md.Parameters.Count == 0 && md.ReturnType.FullName == "System.Boolean")
@@ -6426,6 +6758,7 @@ namespace SilksongMobileAPI.CecilCore
                     //     and guard Helpers.ModifyTerrain / InitSandEffects against missing scene objects.
                     if (modName.IndexOf("AeternalEverwatcher", StringComparison.OrdinalIgnoreCase) >= 0 && _assetHelperBridgeType != null)
                     {
+                        // Replace synchronous Object.Destroy on watcher stun FSM with deferred SafeDisableWatcherStunControlFsm
                         if (md.Name == "<Awake>b__23_0" && md.HasBody)
                         {
                             var safeDisMi = _assetHelperBridgeType.GetMethod("SafeDisableWatcherStunControlFsm", BindingFlags.Static | BindingFlags.Public);
@@ -6444,6 +6777,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Replace synchronous Object.Destroy in InitSandEffects with deferred SafeDeactivateAndDestroyLater
                         if (td.FullName == "AeternalEverwatcher.Helpers" && md.Name == "InitSandEffects" && md.HasBody)
                         {
                             var safeDesMi = _assetHelperBridgeType.GetMethod("SafeDeactivateAndDestroyLater", BindingFlags.Static | BindingFlags.Public);
@@ -6462,6 +6796,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                             }
                         }
+                        // Redirect Helpers.ModifyTerrain to guarded SafeAeternalEverwatcherModifyTerrain
                         if (td.FullName == "AeternalEverwatcher.Helpers" && md.Name == "ModifyTerrain" && md.Parameters.Count == 0 && md.HasBody)
                         {
                             var safeModMi = _assetHelperBridgeType.GetMethod("SafeAeternalEverwatcherModifyTerrain", BindingFlags.Static | BindingFlags.Public);
@@ -6476,6 +6811,7 @@ namespace SilksongMobileAPI.CecilCore
                                 continue;
                             }
                         }
+                        // Neutralize Transform.get_root() in HealthManager_Hit by replacing the call with Nop (keeps the transform itself on stack)
                         if (td.FullName == "AeternalEverwatcher.PatchesLikeFromEldenRing" && md.Name == "HealthManager_Hit" && md.HasBody)
                         {
                             for (int k = 0; k < instrs.Count; k++)
@@ -6493,6 +6829,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
 
+                    // Disable FishParticleManager.Update per-frame loop
                     if (td.FullName == "PharloomsGlory.Components.FishParticleManager" && md.Name == "Update" && md.Parameters.Count == 0)
                     {
                         md.Body.Instructions.Clear();
@@ -6553,6 +6890,7 @@ namespace SilksongMobileAPI.CecilCore
                                  instrs[k].Operand is MethodReference pmr)
                         {
                             string pDecl = pmr.DeclaringType?.FullName ?? "";
+                            // Stub CameraLockArea.get_IgnoreInSuperjump() -> pop receiver, push false (0)
                             if (pDecl == "CameraLockArea" && pmr.Name == "get_IgnoreInSuperjump" && pmr.Parameters.Count == 0)
                             {
                                 instrs[k].OpCode = OpCodes.Pop;
@@ -6562,6 +6900,7 @@ namespace SilksongMobileAPI.CecilCore
                                 count++;
                                 continue;
                             }
+                            // Redirect 3- and 4-arg HarmonyLib.AccessTools.Method / DeclaredMethod calls to HarmonyBridge IL2CPP-safe wrappers
                             if (pDecl == "HarmonyLib.AccessTools" && (pmr.Name == "Method" || pmr.Name == "DeclaredMethod") && !pmr.HasThis)
                             {
                                 if (pmr.Parameters.Count == 4 && pmr.Parameters[0].ParameterType.FullName == "System.Type")
@@ -6585,6 +6924,7 @@ namespace SilksongMobileAPI.CecilCore
                                     continue;
                                 }
                             }
+                            // Redirect WidowSceneLoader calls (RevoltAndDevotion) to AssetHelperBridge
                             if (pDecl == "WidowSceneLoader" && pmr.Name == "LoadWidowIntoScene" && pmr.Parameters.Count == 2)
                             {
                                 var bridgeType = new TypeReference("SilksongMobileAPI", "AssetHelperBridge", mod, mobileApiRef);
@@ -6611,6 +6951,7 @@ namespace SilksongMobileAPI.CecilCore
                                 instrs[k].Operand = mod.ImportReference(bridgeMethod);
                                 count++;
                             }
+                            // Redirect PlayMaker Fsm/FsmState methods and FsmState.actions field access to PlayMakerHybridCLRBridge safe wrappers
                             else if (pDecl == "HutongGames.PlayMaker.Fsm" && pmr.Name == "GetState" && pmr.Parameters.Count == 1 && pmr.HasThis)
                             {
                                 var bridgeType = new TypeReference("SilksongMobileAPI", "PlayMakerHybridCLRBridge", mod, mobileApiRef);
@@ -6676,6 +7017,7 @@ namespace SilksongMobileAPI.CecilCore
                                 count++;
                             }
                         }
+                        // Rewrite newobj FsmState(FsmState) copy constructor to PlayMakerHybridCLRBridge.CloneFsmStateSafe(sourceState)
                         else if (instrs[k].OpCode == OpCodes.Newobj && instrs[k].Operand is MethodReference ctorMr &&
                                  ctorMr.DeclaringType?.FullName == "HutongGames.PlayMaker.FsmState" &&
                                  ctorMr.Parameters.Count == 1 &&
@@ -6691,6 +7033,7 @@ namespace SilksongMobileAPI.CecilCore
                             instrs[k].Operand = mod.ImportReference(bridgeMethod);
                             count++;
                         }
+                        // Redirect direct ldfld/stfld on FsmState.actions to GetStateActionsSafe / SetStateActionsSafe
                         else if (instrs[k].OpCode == OpCodes.Ldfld && instrs[k].Operand is FieldReference ldfPfr &&
                                  ldfPfr.DeclaringType?.FullName == "HutongGames.PlayMaker.FsmState" && ldfPfr.Name == "actions")
                         {
@@ -6736,6 +7079,7 @@ namespace SilksongMobileAPI.CecilCore
                         il.Emit(OpCodes.Ret);
                         count++;
                     }
+                    // Neutralize PC AssetHelper.dll startup/AssetsTools patching methods that fail on mobile
                     if ((td.FullName == "Silksong.AssetHelper.AssetsToolsPatch" && md.Name == "Init") ||
                         (td.FullName == "Silksong.AssetHelper.Core.BundleMetadata" && md.Name == "Setup") ||
                         (td.FullName == "Silksong.AssetHelper.Plugin.StartupOverrideManager" && md.Name == "Hook") ||
@@ -6765,6 +7109,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                         }
                     }
+                    // Disable Stitchwork ScreenSizeWatch.Tick so mobile resolution changes don't overwrite scaled layout
                     if (td.FullName == "Stitchwork.GUI.ScreenSizeWatch" && md.Name == "Tick" && md.ReturnType.FullName == "System.Void")
                     {
                         md.Body.Instructions.Clear();
@@ -6786,6 +7131,7 @@ namespace SilksongMobileAPI.CecilCore
                             var importedEnd = mod.ImportReference(endGuiMi);
                             for (int k = 0; k < instrs.Count; k++)
                                 ExpandShortBranchIfNeeded(instrs[k]);
+                            // Prepend BeginPcModOnGuiScale() at method entry
                             il.InsertBefore(instrs[0], il.Create(OpCodes.Call, importedBegin));
                             for (int k = 1; k < instrs.Count; k++)
                             {
@@ -6807,6 +7153,10 @@ namespace SilksongMobileAPI.CecilCore
             return count;
         }
 
+        /// <summary>
+        /// Converts short-form CIL conditional/unconditional branch opcodes (<c>*_S</c>) to their
+        /// 32-bit long-form equivalents before IL instructions are inserted into a method body.
+        /// </summary>
         private static void ExpandShortBranchIfNeeded(Instruction ins)
         {
             if (ins == null) return;
@@ -6827,6 +7177,10 @@ namespace SilksongMobileAPI.CecilCore
         }
 
 
+        /// <summary>
+        /// Searches <c>mscorlib</c> and all loaded <see cref="AppDomain"/> assemblies (excluding
+        /// <c>netstandard</c> and generated <c>SilksongMobileAPI_AutoShims_*</c> assemblies) for a runtime type.
+        /// </summary>
         private static Type ResolveRuntimeType(string typeName)
         {
             if (string.IsNullOrWhiteSpace(typeName)) return null;
@@ -6852,6 +7206,10 @@ namespace SilksongMobileAPI.CecilCore
             return null;
         }
 
+        /// <summary>
+        /// Converts a nested <see cref="TypeReference"/> (<c>Outer/Inner</c>) into a top-level reference
+        /// whose dotted namespace absorbs the outer type names, avoiding parent TypeDef synthesis in shims.
+        /// </summary>
         private static void FlattenMissingNestedTypeReference(TypeReference tref)
         {
             if (tref == null || tref.DeclaringType == null) return;
@@ -6880,6 +7238,12 @@ namespace SilksongMobileAPI.CecilCore
             tref.Namespace = flattenedNamespace;
         }
 
+        /// <summary>
+        /// Resolves all external <see cref="TypeReference"/> entries in <paramref name="mod"/> against loaded runtime
+        /// assemblies, redirects moved types (such as <c>ValueTask</c>, <c>IRIS</c>, and <c>BepInEx</c>) to their
+        /// actual scopes, and synthesizes a dynamic <c>SilksongMobileAPI_AutoShims_{modName}</c> assembly for any
+        /// remaining missing types (including stripped high-arity <c>ValueTuple</c>s and missing interfaces/classes).
+        /// </summary>
         private static int VerifyAndAutoShimTypeReferences(string modName, ModuleDefinition mod, AssemblyNameReference mobileApiRef, out byte[] shimBytes)
         {
             shimBytes = null;
@@ -6940,6 +7304,7 @@ namespace SilksongMobileAPI.CecilCore
                         continue;
                 }
 
+                // Check if the type lives directly inside IRIS.dll / SilksongMobileAPI
                 string rtFullName = tref.FullName.Replace('/', '+');
                 if (_mainApiAssembly != null)
                 {
@@ -6954,6 +7319,7 @@ namespace SilksongMobileAPI.CecilCore
                     catch { }
                 }
 
+                // Redirect type references found in other loaded runtime assemblies to their actual defining AssemblyNameReference
                 var foundType = ResolveRuntimeType(rtFullName);
                 if (foundType != null)
                 {
@@ -6995,6 +7361,7 @@ namespace SilksongMobileAPI.CecilCore
                     continue;
                 }
 
+                // Queue unresolved nested or top-level types for synthesis in SilksongMobileAPI_AutoShims_{modName}
                 string rootFullName = rootTref.FullName;
                 if (tref.DeclaringType != null)
                 {
@@ -7019,6 +7386,7 @@ namespace SilksongMobileAPI.CecilCore
 
             if (missingRootTypes.Count == 0) return 0;
 
+            // Build the dynamic AutoShims assembly containing synthesized stubs for every missing type
             string shimAsmName = $"SilksongMobileAPI_AutoShims_{modName}";
             var shimNameDef = new AssemblyNameDefinition(shimAsmName, new Version(1, 0, 0, 0));
             var shimAsmDef = AssemblyDefinition.CreateAssembly(shimNameDef, shimAsmName + ".dll", ModuleKind.Dll);
@@ -7030,6 +7398,7 @@ namespace SilksongMobileAPI.CecilCore
             foreach (var kv in missingRootTypes)
             {
                 var rootTref = kv.Value;
+                // Choose TypeAttributes and base type (interface, ValueType struct, or Object-derived class) and infer generic arity
                 bool isInterface = allModTypes.Any(td => td.HasInterfaces && td.Interfaces.Any(i => i.InterfaceType?.FullName == rootTref.FullName));
                 bool isValType = !isInterface && rootTref.IsValueType;
 
@@ -7070,6 +7439,7 @@ namespace SilksongMobileAPI.CecilCore
                 var addedMethods = new HashSet<string>(StringComparer.Ordinal);
                 if (!isInterface && !isValType) addedMethods.Add(".ctor::0");
 
+                // Synthesize full ValueTuple`N fields (Item1..Item7, Rest) and constructor for IL2CPP-stripped tuple arities
                 if (rootTref.Namespace == "System" && rootTref.Name.StartsWith("ValueTuple`", StringComparison.Ordinal) && shimTd.GenericParameters.Count > 0)
                 {
                     var vtCtor = new MethodDefinition(
@@ -7106,6 +7476,7 @@ namespace SilksongMobileAPI.CecilCore
                     LogInfo($"[PCMod:{modName}] Auto-synthesized missing type '{rootTref.FullName}' in '{shimAsmName}'.");
                     continue;
                 }
+                // Emit parameterless .ctor calling object::.ctor() for synthesized reference classes
                 else if (!isInterface && !isValType)
                 {
                     var defaultCtor = new MethodDefinition(
@@ -7120,6 +7491,7 @@ namespace SilksongMobileAPI.CecilCore
                     shimTd.Methods.Add(defaultCtor);
                 }
 
+                // Scan mod MemberReferences targeting this missing type and synthesize matching fields, ctors, and stub methods
                 foreach (var mref in allMemberRefs)
                 {
                     var decl = mref.DeclaringType is GenericInstanceType git ? git.ElementType : mref.DeclaringType;
@@ -7134,6 +7506,7 @@ namespace SilksongMobileAPI.CecilCore
                     }
                     else if (mref is MethodReference mr)
                     {
+                        // Normalize referenced parameter/return types to System.Object (preserving primitive/void/string returns) so signatures bind against shims
                         for (int p = 0; p < mr.Parameters.Count; p++)
                         {
                             mr.Parameters[p].ParameterType = mod.TypeSystem.Object;
@@ -7156,6 +7529,7 @@ namespace SilksongMobileAPI.CecilCore
                                 ".ctor",
                                 Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.HideBySig | Mono.Cecil.MethodAttributes.SpecialName | Mono.Cecil.MethodAttributes.RTSpecialName,
                                 shimMod.TypeSystem.Void);
+                            // Synthesize object parameters matching the normalized ctor arity and chain to object::.ctor() if reference type
                             for (int p = 0; p < mr.Parameters.Count; p++)
                                 ctor.Parameters.Add(new ParameterDefinition($"p{p}", Mono.Cecil.ParameterAttributes.None, shimMod.TypeSystem.Object));
                             var cil = ctor.Body.GetILProcessor();
@@ -7186,6 +7560,7 @@ namespace SilksongMobileAPI.CecilCore
                                                   : shimMod.TypeSystem.Object;
 
                             var mDef = new MethodDefinition(mr.Name, mAttrs, retType);
+                            // Add object parameters and emit a default constant/null body for non-interface stub methods
                             for (int p = 0; p < mr.Parameters.Count; p++)
                                 mDef.Parameters.Add(new ParameterDefinition($"p{p}", Mono.Cecil.ParameterAttributes.None, shimMod.TypeSystem.Object));
 
@@ -7207,6 +7582,7 @@ namespace SilksongMobileAPI.CecilCore
                 LogInfo($"[PCMod:{modName}] Auto-synthesized missing type '{rootTref.FullName}' in '{shimAsmName}'.");
             }
 
+            // Normalize corlib ref, load AutoShims into AppDomain, and retarget all missing TypeRef scopes to it
             NormalizeDynamicModuleCorlibRef(shimMod);
             using (var msShim = new MemoryStream())
             {
@@ -7221,6 +7597,7 @@ namespace SilksongMobileAPI.CecilCore
             {
                 kv.Value.Scope = shimAsmRef;
             }
+                // 4. Redirect TypeReferences AND MemberReferences for shimmed BepInEx / HarmonyLib / ModMenu / MonoMod types
             foreach (var tref in mod.GetTypeReferences())
             {
                 if (tref == null || tref is TypeSpecification) continue;
@@ -7235,6 +7612,12 @@ namespace SilksongMobileAPI.CecilCore
             return missingRootTypes.Count;
         }
 
+        /// <summary>
+        /// Intercepts calls to stripped or incompatible <c>UnityEngine.*</c> members:
+        /// redirects <c>GradientAlphaKey</c>/<c>GradientColorKey</c> constructors to <c>AssetHelperBridge</c>,
+        /// bridges stripped <c>ParticleSystem.EmitParams</c>/<c>Particle</c> properties to underlying struct fields,
+        /// and generates safe no-op default-returning stubs on the caller's type for other stripped calls.
+        /// </summary>
         private static bool TryAutoStubStrippedUnityCall(
             string modName,
             ModuleDefinition mod,
@@ -7247,6 +7630,7 @@ namespace SilksongMobileAPI.CecilCore
             if (mr.Name == ".ctor" && mr.DeclaringType != null &&
                 (mr.DeclaringType.FullName == "UnityEngine.GradientAlphaKey" || mr.DeclaringType.FullName == "UnityEngine.GradientColorKey"))
             {
+                // Redirect GradientAlphaKey / GradientColorKey construction to AssetHelperBridge static factory/init helpers
                 bool isAlpha = mr.DeclaringType.FullName == "UnityEngine.GradientAlphaKey";
                 if (ins.OpCode == OpCodes.Newobj)
                 {
@@ -7274,6 +7658,7 @@ namespace SilksongMobileAPI.CecilCore
                 }
             }
 
+            // Skip constructors, generic methods, and empty names when checking for stripped UnityEngine calls
             string mName = mr.Name;
             if (string.IsNullOrEmpty(mName) ||
                 mName == ".ctor" ||
@@ -7285,6 +7670,7 @@ namespace SilksongMobileAPI.CecilCore
                 return false;
             }
 
+            // Resolve the declaring type in the runtime AppDomain; only stub if the type exists and lacks this method name
             string declFull = (mr.DeclaringType?.FullName ?? "").Replace('/', '+');
             var runtimeType = ResolveRuntimeType(declFull);
             if (runtimeType == null) return false;
@@ -7301,6 +7687,7 @@ namespace SilksongMobileAPI.CecilCore
                 var mParticleFi = isEmitParams ? runtimeType.GetField("m_Particle", AllFlags) : null;
                 if (particleType != null && (!isEmitParams || mParticleFi != null))
                 {
+                    // Map stripped ParticleSystem property accessors to internal struct fields and EmitParams override flags
                     string pFieldName = null;
                     string flagFieldName = null;
                     bool isGetter = mName.StartsWith("get_", StringComparison.Ordinal);
@@ -7329,6 +7716,7 @@ namespace SilksongMobileAPI.CecilCore
                             pFieldName = "m_StartSize"; flagFieldName = "m_StartSizeSet"; isStartSize = true; break;
                     }
 
+                    // Confirm getter/setter parameter count and return void-ness match expected property accessor shape
                     bool sigOk = pFieldName != null && (isGetter || isSetter)
                         && ((isGetter && mr.Parameters.Count == 0 && mr.ReturnType.FullName != "System.Void")
                          || (isSetter && mr.Parameters.Count == 1 && mr.ReturnType.FullName == "System.Void"));
@@ -7350,6 +7738,7 @@ namespace SilksongMobileAPI.CecilCore
                             && (!isEmitParams || !isSetter || (flagFieldFi != null && flagFieldFi.FieldType == typeof(bool)))
                             && (!isStartSize || (isGetter ? vec3XFi != null : vec3Ctor != null));
 
+                        // Emit (or reuse) a private static helper on the caller's type taking ref __this to read/write native fields
                         if (canEmit)
                         {
                             string bridgeName = $"__MobileFieldBridge_{mr.DeclaringType.Name}_{mName}";
@@ -7365,6 +7754,7 @@ namespace SilksongMobileAPI.CecilCore
                                 foreach (var p in mr.Parameters)
                                     bridge.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, p.ParameterType));
 
+                                // Stack setup: load ref __this, then navigate into m_Particle if bridging EmitParams
                                 var bil = bridge.Body.GetILProcessor();
                                 bil.Emit(OpCodes.Ldarg_0);
                                 if (isEmitParams)
@@ -7372,6 +7762,7 @@ namespace SilksongMobileAPI.CecilCore
 
                                 if (isGetter)
                                 {
+                                    // Getter: read m_StartSize.x (float) or the direct field and return it
                                     if (isStartSize)
                                     {
                                         bil.Emit(OpCodes.Ldflda, mod.ImportReference(pFieldFi));
@@ -7385,6 +7776,7 @@ namespace SilksongMobileAPI.CecilCore
                                 }
                                 else
                                 {
+                                    // Setter: broadcast scalar startSize into new Vector3(s,s,s) or store direct value, then set EmitParams *Set flag
                                     if (isStartSize)
                                     {
                                         bil.Emit(OpCodes.Ldarg_1);
@@ -7418,6 +7810,7 @@ namespace SilksongMobileAPI.CecilCore
                 }
             }
 
+            // Fallback auto-stubbing: only synthesize no-op defaults for primitives, void, string, or UnityEngine.* return types
             string retFull = mr.ReturnType?.FullName ?? "System.Void";
             if (retFull != "System.Void" &&
                 retFull != "System.Single" &&
@@ -7429,11 +7822,13 @@ namespace SilksongMobileAPI.CecilCore
                 return false;
             }
 
+            // Create a unique private static stub method on the caller's declaring type matching the target signature
             var stub = new MethodDefinition(
                 $"__MobileStub_{mr.DeclaringType.Name}_{mName}_{instrIdx}",
                 Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static | Mono.Cecil.MethodAttributes.HideBySig,
                 mr.ReturnType);
 
+            // Prepend __this (by-ref for value types) so instance calls pop the receiver cleanly
             if (mr.HasThis)
             {
                 var thisParamType = mr.DeclaringType.IsValueType ? (TypeReference)new ByReferenceType(mr.DeclaringType) : mr.DeclaringType;
@@ -7444,6 +7839,7 @@ namespace SilksongMobileAPI.CecilCore
                 stub.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, p.ParameterType));
             }
 
+            // Emit default return value on the evaluation stack matching retFull
             var sil = stub.Body.GetILProcessor();
             if (retFull == "System.Void")
             {
@@ -7480,6 +7876,7 @@ namespace SilksongMobileAPI.CecilCore
                 sil.Emit(OpCodes.Ret);
             }
 
+            // Replace the original stripped call with a static Call to the synthesized stub
             callerMd.DeclaringType.Methods.Add(stub);
             ins.OpCode = OpCodes.Call;
             ins.Operand = stub;
@@ -7516,6 +7913,7 @@ namespace SilksongMobileAPI.CecilCore
                 new ByReferenceType(importedFieldType));
             mDef.Parameters.Add(new ParameterDefinition("instance", Mono.Cecil.ParameterAttributes.None, importedInst));
 
+            // Emit ldsflda for static fields or ldarg.0 + ldflda for instance fields to return a managed pointer
             var il = mDef.Body.GetILProcessor();
             if (field.IsStatic)
             {
@@ -7540,6 +7938,10 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Dynamically compiles and loads a single-method assembly exposing parameterless <c>Invoke()</c>
+        /// returning a managed reference (<c>ref fieldType</c>) to a static field via <c>ldsflda</c>.
+        /// </summary>
         public static MethodInfo EmitStaticFieldRefGetterMethod(Type fieldType, FieldInfo field)
         {
             if (fieldType == null || field == null || !field.IsStatic) return null;
@@ -7580,6 +7982,10 @@ namespace SilksongMobileAPI.CecilCore
             }
         }
 
+        /// <summary>
+        /// Normalizes any <c>mscorlib</c> reference in a dynamically generated Cecil module to
+        /// version 4.0.0.0 with the standard ECMA public key token (<c>b77a5c561934e089</c>).
+        /// </summary>
         private static void NormalizeDynamicModuleCorlibRef(ModuleDefinition mod)
         {
             foreach (var aref in mod.AssemblyReferences)
@@ -7640,6 +8046,10 @@ namespace SilksongMobileAPI.CecilCore
             return false;
         }
 
+        /// <summary>
+        /// Generates either the <c>Prefix</c> or <c>Postfix</c> IL method body inside a dynamic hook holder type,
+        /// handling fast-path bypass, boxing/unboxing of arguments and return value, and by-ref argument writeback.
+        /// </summary>
         private static MethodDefinition BuildSingleHookMethod(
             ModuleDefinition mod,
             int chainId,
@@ -7650,6 +8060,7 @@ namespace SilksongMobileAPI.CecilCore
             Type targetRetType = (targetMethod is MethodInfo mi) ? mi.ReturnType : typeof(void);
             bool hasResult = isPostfix && targetRetType != null && targetRetType != typeof(void);
 
+            // Prefix returns bool (run original); non-void Postfix returns targetRetType
             var retType = (!isPostfix)
                 ? mod.TypeSystem.Boolean
                 : (hasResult ? mod.ImportReference(targetRetType) : mod.TypeSystem.Void);
@@ -7659,6 +8070,7 @@ namespace SilksongMobileAPI.CecilCore
                 Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.Static | Mono.Cecil.MethodAttributes.HideBySig,
                 retType);
 
+            // Prepend __instance parameter for instance targets (passed by reference if declaring type is a struct)
             bool hasInstance = !targetMethod.IsStatic && targetMethod.DeclaringType != null;
 
             int instanceParamIdx = -1;
@@ -7681,6 +8093,7 @@ namespace SilksongMobileAPI.CecilCore
 
             int resultParamIdx = -1;
             TypeReference cleanResultTypeRef = null;
+            // Seed resBoxVar with boxed incoming result (for Postfix) or null
             if (hasResult)
             {
                 cleanResultTypeRef = mod.ImportReference(targetRetType);
@@ -7709,6 +8122,7 @@ namespace SilksongMobileAPI.CecilCore
             if (shouldRunMi != null)
             {
                 var proceedLbl = il.Create(OpCodes.Nop);
+                // Invoke ShouldRunPrefix/ShouldRunPostfix(chainId); short-circuit with default return if no active hooks
                 il.Emit(OpCodes.Ldc_I4, chainId);
                 il.Emit(OpCodes.Call, mod.ImportReference(shouldRunMi));
                 il.Emit(OpCodes.Brtrue_S, proceedLbl);
@@ -7747,6 +8161,7 @@ namespace SilksongMobileAPI.CecilCore
                 il.Emit(OpCodes.Stloc, argsVar);
             }
 
+            // Box target parameters into object[] argsVar, dereferencing any by-ref parameters first
             for (int i = 0; i < targetParams.Length; i++)
             {
                 var tp = targetParams[i];
@@ -7770,6 +8185,7 @@ namespace SilksongMobileAPI.CecilCore
                 il.Emit(OpCodes.Stelem_Ref);
             }
 
+            // Unbox or cast resBoxVar back to targetRetType, falling back to the original result argument if null/mismatched
             if (hasResult)
             {
                 il.Emit(OpCodes.Ldarg, hookDef.Parameters[resultParamIdx]);
@@ -7783,6 +8199,7 @@ namespace SilksongMobileAPI.CecilCore
                 il.Emit(OpCodes.Stloc, resBoxVar);
             }
 
+            // Call DispatchPrefix/DispatchPostfix(chainId, instanceOrNull, argsVar, ref resBoxVar)
             il.Emit(OpCodes.Ldc_I4, chainId);
             if (hasInstance)
             {
@@ -7808,6 +8225,7 @@ namespace SilksongMobileAPI.CecilCore
                 il.Emit(OpCodes.Stloc, runOrigVar);
             }
 
+            // Propagate mutated elements from object[] argsVar back into any ref/out parameters
             for (int i = 0; i < targetParams.Length; i++)
             {
                 var tp = targetParams[i];
@@ -7898,6 +8316,10 @@ namespace SilksongMobileAPI.CecilCore
             return hookDef;
         }
 
+        /// <summary>
+        /// Emits the appropriate indirect load opcode (<c>ldind.*</c> for primitives/references, <c>ldobj</c> for structs)
+        /// given the dereferenced parameter/instance type <paramref name="t"/>.
+        /// </summary>
         private static void EmitLdindOrLdobj(ILProcessor il, Type t, TypeReference importedType)
         {
             if (!t.IsValueType) { il.Emit(OpCodes.Ldind_Ref); return; }
@@ -7910,6 +8332,10 @@ namespace SilksongMobileAPI.CecilCore
             il.Emit(OpCodes.Ldobj, importedType);
         }
 
+        /// <summary>
+        /// Emits the appropriate indirect store opcode (<c>stind.*</c> for primitives/references, <c>stobj</c> for structs)
+        /// when writing modified values back into <c>ref</c>/<c>out</c> parameters.
+        /// </summary>
         private static void EmitStindOrStobj(ILProcessor il, Type t, TypeReference importedType)
         {
             if (!t.IsValueType) { il.Emit(OpCodes.Stind_Ref); return; }
@@ -7922,6 +8348,11 @@ namespace SilksongMobileAPI.CecilCore
             il.Emit(OpCodes.Stobj, importedType);
         }
 
+        /// <summary>
+        /// Extracts all <c>Silksong.FsmUtil*</c> types from the compiled <c>IRIS.dll</c> into a standalone
+        /// <c>Silksong.FsmUtil</c> (v0.3.17.0) assembly in memory, rebinding internal calls to
+        /// <c>SilksongMobileAPI.*</c> types into external assembly references to <c>IRIS</c>.
+        /// </summary>
         public static byte[] SynthesizeUnifiedFsmUtilAssembly(string mainApiDllPath)
         {
             EnsureBoundMainApi();
@@ -7941,6 +8372,7 @@ namespace SilksongMobileAPI.CecilCore
                     mod.AssemblyReferences.Add(apiRef);
 
                     var keepTypes = new HashSet<TypeDefinition>();
+                    // Collect <Module> and all Silksong.FsmUtil* types to retain in the synthesized assembly
                     foreach (var td in mod.Types.ToArray())
                     {
                         if (td.Name == "<Module>" || (td.Namespace != null && td.Namespace.StartsWith("Silksong.FsmUtil", StringComparison.Ordinal)))
@@ -7949,6 +8381,7 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
 
+                    // Rewrite IL references pointing to SilksongMobileAPI.* types so they resolve externally against IRIS
                     foreach (var td in GetAllTypesRecursive(keepTypes))
                     {
                         foreach (var md in td.Methods)
@@ -7977,12 +8410,14 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
 
+                    // Strip all non-FsmUtil types (preserving <Module>) before serializing the virtual assembly
                     foreach (var td in mod.Types.ToArray())
                     {
                         if (!keepTypes.Contains(td))
                             mod.Types.Remove(td);
                     }
 
+                    // Serialize the synthesized Silksong.FsmUtil assembly to a byte array
                     using (var msOut = new MemoryStream())
                     {
                         asmDef.Write(msOut);

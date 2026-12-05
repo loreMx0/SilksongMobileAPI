@@ -1,3 +1,18 @@
+// =============================================================================
+// InGameModMenu.cs — IRIS On-Device Mod Manager, Native UI, OTA Updater & Profiles
+// =============================================================================
+// Implements the Android in-game mod management subsystem for SilksongMobileAPI (IRIS):
+// - Data models (`InstalledModItem`, `OnlineModCatalogItem`)
+// - `InGameModManager`: local plugin scanner, enable/disable/delete, Thunderstore
+//   catalog fetcher/filter, pure-C# ZIP extractor, dependency resolver & credits generator
+// - `ModMenuResources` & UGUI helpers (`EmptyRaycastGraphic`, `ModScrollPaneSelector`,
+//   `ModHorizontalOptionController`)
+// - `NativeModMenu`: Silksong-styled UGUI screens injected into `UIManager` + Harmony
+//   crash guards (`MenuScreenHighlightDefaultCrashGuard`, `UIManagerShowMenuCrashGuard`)
+// - `IrisRemoteUpdater` & `IrisUpdateBlinkBehavior`: GitHub OTA `IRIS.dll` updater
+// - `IrisProfileManager` & `IrisProfileHoldDownloadBehavior`: `.jsonc` profile sync,
+//   import/export, 3-second hold batch installer, and IMGUI profile tab
+// =============================================================================
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -25,37 +40,70 @@ namespace SilksongMobileAPI
     // =========================================================================
     public sealed class InstalledModItem
     {
+        /// <summary>Directory name under <c>BepInEx/plugins</c>.</summary>
         public string FolderName;
+        /// <summary>Cleaned or manifest-derived human-readable mod name.</summary>
         public string DisplayName;
+        /// <summary>Mod version read from <c>manifest.json</c> (defaults to <c>"1.0.0"</c>).</summary>
         public string Version = "1.0.0";
+        /// <summary>Author name associated with the mod.</summary>
         public string Author = "Unknown";
+        /// <summary>Short mod description from <c>manifest.json</c>.</summary>
         public string Description = "";
+        /// <summary>Absolute path to the mod's folder on disk.</summary>
         public string DirectoryPath;
+        /// <summary>Path to the first active (or disabled) DLL discovered in the folder.</summary>
         public string PrimaryDllPath;
+        /// <summary>True when at least one active <c>.dll</c> is present and no <c>disabled.txt</c> marker exists.</summary>
         public bool IsEnabled = true;
+        /// <summary>True for protected IRIS / SilksongMobileAPI core folders that cannot be toggled or deleted.</summary>
         public bool IsCore = false;
+        /// <summary>Combined byte size of active and disabled DLLs in the mod directory.</summary>
         public long SizeBytes = 0;
+        /// <summary>Two-tap confirmation state in the Uninstall Mods UI.</summary>
         public bool PendingDeleteConfirm = false;
+                // Lazy RAM optimization: do NOT parse or download the 15 MB Thunderstore JSON on startup!
+                // Only load the online catalog when the user actually opens 'Install Mods'.
     }
 
+    /// <summary>
+    /// Represents a Thunderstore package entry (live or fallback) displayed in the Install Mods catalog.
+    /// </summary>
     public sealed class OnlineModCatalogItem
     {
+        /// <summary>Thunderstore package name without author prefix.</summary>
         public string PackageName;
+        /// <summary>Qualified <c>Author-PackageName</c> identifier.</summary>
         public string FullName;
+        /// <summary>Package owner/author name.</summary>
         public string Author;
+        /// <summary>Latest published version number.</summary>
         public string Version;
+        /// <summary>Formatted display title shown in menu lists.</summary>
         public string DisplayTitle;
+        /// <summary>Package description text from Thunderstore metadata.</summary>
         public string Description;
+        /// <summary>Direct package download URL reported by Thunderstore.</summary>
         public string DownloadUrl;
+        /// <summary>False when blocked due to deprecation, native Windows binaries, or known PC-only bundles.</summary>
         public bool IsCompatible = true;
+        /// <summary>Explanation of compatibility or block reason.</summary>
         public string CompatibilityReason = "";
+        /// <summary>True when IRIS applies runtime mobile adaptation (AssetBundle repacking or Cecil/HybridCLR shims).</summary>
         public bool RequiresAdaptation = false;
+        /// <summary>Description of the runtime adaptation applied on Android.</summary>
         public string AdaptationDetails = "";
+        /// <summary>True when a matching mod is already detected in <see cref="InGameModManager.InstalledMods"/>.</summary>
         public bool IsInstalled = false;
+        /// <summary>Normalized 0..1 progress of the current download/install operation.</summary>
         public float DownloadProgress = 0f;
+        /// <summary>Current installation stage label.</summary>
         public string InstallStatus = "Ready"; // "Ready", "Downloading", "Extracting", "Installed", "Incompatible", "Failed"
+        /// <summary>Error detail captured if download or extraction fails.</summary>
         public string ErrorMessage = "";
+        /// <summary>Archive file size in bytes reported by Thunderstore.</summary>
         public int FileSizeBytes = 0;
+        /// <summary>Thunderstore dependency identifiers required by the latest version.</summary>
         public List<string> Dependencies = new List<string>();
     }
 
@@ -64,18 +112,28 @@ namespace SilksongMobileAPI
     // =========================================================================
     public class InGameModManager : MonoBehaviour
     {
+        /// <summary>Global singleton instance attached during plugin initialization.</summary>
         public static InGameModManager Instance { get; private set; }
 
+        /// <summary>Currently discovered mod folders on the device.</summary>
         public readonly List<InstalledModItem> InstalledMods = new List<InstalledModItem>();
+        /// <summary>Compatible Thunderstore catalog items (seeded with offline fallback until fetched).</summary>
         public readonly List<OnlineModCatalogItem> OnlineCatalog = new List<OnlineModCatalogItem>();
 
+        /// <summary>True while a mod directory scan is running.</summary>
         public bool IsScanning { get; private set; }
+        /// <summary>True while fetching the Thunderstore JSON catalog.</summary>
         public bool IsFetchingStore { get; private set; }
+        /// <summary>True while a mod archive download is running.</summary>
         public bool IsDownloading { get; private set; }
+        /// <summary>Latest status string surfaced to UI banners.</summary>
         public string GlobalStatusMessage = "";
+        /// <summary>Total compatible packages parsed from the live Thunderstore feed.</summary>
         public int TotalOnlineModsFound = 0;
+        /// <summary>Advanced option toggling filtering of PC-only AssetBundle packages.</summary>
         public bool ShowOnlyCompatibleMods = true;
 
+        // Protected IRIS / SilksongMobileAPI plugin folder names immune to disable/delete
         private static readonly HashSet<string> CoreFolderGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "00_IRIS",
@@ -84,6 +142,7 @@ namespace SilksongMobileAPI
             "SilksongMobileAPI"
         };
 
+        // Known PC-only AssetBundle, Doorstop, or Architect packages excluded from Android installation
         private static readonly HashSet<string> KnownPcAssetBundleMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "KnightInSilksong",
@@ -101,11 +160,16 @@ namespace SilksongMobileAPI
             "OrionBonnie-Build_Your_Own_Bench"
         };
 
+        /// <summary>
+        /// Returns true if a package or any of its dependencies belongs to Architect, Stitchwork/Patchwork,
+        /// SSMP, HkCore/HkBossLoader, or another identifier excluded from the Install Mods store list.
+        /// </summary>
         public static bool IsArchitectOrDependentPackage(string name, string fullName, IEnumerable<string> dependencies, string description = null)
         {
             // HkCore & HkBossLoader are removed from Install Mods List ONLY (still work if placed in BepInEx/plugins/)
             if (SilksongMobileAPIPlugin.IsHkCoreOrBossLoaderIdentifier(name) ||
                 SilksongMobileAPIPlugin.IsHkCoreOrBossLoaderIdentifier(fullName))
+                // Allow package if inspection itself fails unexpectedly
                 return true;
             if (SilksongMobileAPIPlugin.IsExcludedModIdentifier(name) ||
                 SilksongMobileAPIPlugin.IsExcludedModIdentifier(fullName) ||
@@ -113,6 +177,8 @@ namespace SilksongMobileAPI
                 SilksongMobileAPIPlugin.IsStitchworkSkinOrAssetPackName(fullName) ||
                 SilksongMobileAPIPlugin.IsSsmpOrAddonIdentifier(name) ||
                 SilksongMobileAPIPlugin.IsSsmpOrAddonIdentifier(fullName))
+                // Native mobile AssetHelper, Silksong.FsmUtil, and shimmed Silksong.ModMenu are provided by SilksongMobileAPI;
+                // never overwrite them with PC binaries.
                 return true;
             if (dependencies != null)
             {
@@ -133,11 +199,16 @@ namespace SilksongMobileAPI
                         return true;
                 }
             }
+                // Treat unreadable/corrupted DLLs as non-managed
             return false;
         }
 
         private bool _storeCatalogRequested;
 
+        /// <summary>
+        /// Creates the singleton <see cref="InGameModManager"/> on <paramref name="parent"/>,
+        /// seeds the minimal fallback catalog, and performs the initial local plugin scan.
+        /// </summary>
         public static void Initialize(GameObject parent)
         {
             if (Instance == null && parent != null)
@@ -150,6 +221,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Lazily triggers the Thunderstore catalog fetch coroutine the first time the store is opened.
+        /// </summary>
         public void EnsureStoreCatalogLoaded()
         {
             if (_storeCatalogRequested || IsFetchingStore) return;
@@ -157,17 +231,26 @@ namespace SilksongMobileAPI
             StartCoroutine(FetchThunderstoreCatalogRoutine());
         }
 
+        /// <summary>Compatibility wrapper forwarding to <see cref="DeleteMod"/>.</summary>
         public void UninstallMod(InstalledModItem mod) => DeleteMod(mod);
+        /// <summary>Compatibility wrapper forwarding to <see cref="InitFallbackCatalog"/>.</summary>
         public void InitCatalog() => InitFallbackCatalog();
+        /// <summary>Compatibility wrapper forwarding to <see cref="InstallOnlineMod"/>.</summary>
         public void StartInstallOnlineMod(OnlineModCatalogItem item) => InstallOnlineMod(item);
 
+        /// <summary>Assigns <see cref="Instance"/> when the component wakes.</summary>
         private void Awake()
         {
             Instance = this;
         }
 
+        /// <summary>
+        /// Enumerates plugin folders under <c>BepInEx/plugins</c>, detects active/disabled DLLs and
+        /// <c>manifest.json</c> metadata, preserves two-tap delete confirmations, and sorts alphabetically.
+        /// </summary>
         public void ScanInstalledMods()
         {
+            // Preserve two-tap delete confirmation flags across refreshes
             var prevPending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < InstalledMods.Count; i++)
             {
@@ -183,16 +266,19 @@ namespace SilksongMobileAPI
             }
             if (string.IsNullOrEmpty(pluginsDir) || !Directory.Exists(pluginsDir)) return;
 
+                // Extract archive into clean package directory and roll back if incompatible with Android
             try
             {
                 var subDirs = Directory.GetDirectories(pluginsDir);
                 foreach (var dir in subDirs)
                 {
+            // Extract directly from UIManager screens if any resource wasn't in FindObjectsOfTypeAll
                     try
                     {
                         string folderName = Path.GetFileName(dir) ?? "";
                         if (string.IsNullOrEmpty(folderName) || folderName.StartsWith(".", StringComparison.Ordinal))
                             continue;
+                        // Skip Architect-dependent, Stitchwork, Patchwork, and excluded packages
                         if (SilksongMobileAPIPlugin.IsArchitectDependentModDir(dir))
                             continue;
                         if (SilksongMobileAPIPlugin.IsExcludedModIdentifier(folderName) ||
@@ -203,6 +289,7 @@ namespace SilksongMobileAPI
                             continue;
 
                         EnsureCreditsFileForModDir(dir);
+                        // Collect active and disabled DLLs while ignoring Cecil rewrite cache folders
                         var dllFiles = Directory.GetFiles(dir, "*.dll", SearchOption.AllDirectories)
                             .Where(f => f.IndexOf(".cecil_cache", StringComparison.OrdinalIgnoreCase) < 0)
                             .ToArray();
@@ -218,6 +305,7 @@ namespace SilksongMobileAPI
                         string primaryDll = dllFiles.Length > 0 ? dllFiles[0] : disabledDllFiles[0];
 
                         long totalBytes = 0;
+            // Stage via .tmp + .bak backup so an interrupted write can restore the working DLL
                         try
                         {
                             foreach (var f in dllFiles) totalBytes += new FileInfo(f).Length;
@@ -230,9 +318,11 @@ namespace SilksongMobileAPI
                         string author = "Unknown";
                         string desc = "";
 
+                        // Read Thunderstore manifest.json metadata when available
                         string manifestPath = Path.Combine(dir, "manifest.json");
                         if (File.Exists(manifestPath))
                         {
+                // Best-effort synchronization to primary, config mirror, and public Download backups
                             try
                             {
                                 string json = File.ReadAllText(manifestPath);
@@ -276,6 +366,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Strips Thunderstore author prefix and version suffix from a raw folder name and replaces
+        /// underscores with spaces for display.
+        /// </summary>
         private static string CleanModDisplayName(string raw)
         {
             if (string.IsNullOrEmpty(raw)) return "Unknown Mod";
@@ -293,6 +387,10 @@ namespace SilksongMobileAPI
             return raw.Replace('_', ' ').Trim();
         }
 
+        /// <summary>
+        /// Synchronizes <see cref="OnlineModCatalogItem.IsInstalled"/> and <c>InstallStatus</c>
+        /// across <see cref="OnlineCatalog"/> against <see cref="InstalledMods"/>.
+        /// </summary>
         public void UpdateInstalledFlags()
         {
             foreach (var online in OnlineCatalog)
@@ -309,6 +407,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Toggles a non-core mod between enabled (<c>.dll</c>) and disabled (<c>.dll.disabled</c>),
+        /// detaching live runtime hooks on disable and refreshing the installed list.
+        /// </summary>
         public void ToggleMod(InstalledModItem mod)
         {
             if (mod.IsCore)
@@ -317,6 +419,7 @@ namespace SilksongMobileAPI
                 return;
             }
 
+                // Also copy a convenience backup to /storage/emulated/0/Download/iris_profile.jsonc if accessible
             try
             {
                 if (mod.IsEnabled)
@@ -344,6 +447,7 @@ namespace SilksongMobileAPI
                     mod.IsEnabled = true;
                     GlobalStatusMessage = $"Enabled '{mod.DisplayName}'.";
                 }
+            // Resolve and enqueue any missing dependencies before the primary target mod
                 ScanInstalledMods();
             }
             catch (Exception ex)
@@ -353,6 +457,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Detaches runtime hooks, deletes a non-core mod's directory from disk, shows progress overlay
+        /// feedback, and refreshes <see cref="InstalledMods"/>.
+        /// </summary>
         public void DeleteMod(InstalledModItem mod)
         {
             if (mod == null || mod.IsCore)
@@ -440,6 +548,10 @@ namespace SilksongMobileAPI
             UpdateInstalledFlags();
         }
 
+        /// <summary>
+        /// Parses Thunderstore package JSON, excludes incompatible/deprecated/Windows-native or
+        /// Architect/Stitchwork/SSMP packages, tags runtime adaptation hints, and sorts <see cref="OnlineCatalog"/>.
+        /// </summary>
         private void ParseThunderstoreCatalogJson(string json)
         {
             try
@@ -461,6 +573,7 @@ namespace SilksongMobileAPI
                         JArray versions = pkg.Value<JArray>("versions");
                         if (versions == null || versions.Count == 0) continue;
 
+                        // Thunderstore lists the newest version at index 0
                         JObject latest = (JObject)versions[0];
                         string ver = latest.Value<string>("version_number") ?? "1.0.0";
                         string desc = latest.Value<string>("description") ?? "";
@@ -572,6 +685,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Seeds a minimal offline/startup catalog of verified compatible mods before the live
+        /// Thunderstore feed is lazily requested.
+        /// </summary>
         private void InitFallbackCatalog()
         {
             if (OnlineCatalog.Count > 0) return;
@@ -657,11 +774,13 @@ namespace SilksongMobileAPI
             return buf[offset] | (buf[offset + 1] << 8);
         }
 
+        /// <summary>Reads a little-endian 32-bit unsigned integer from <paramref name="buf"/>.</summary>
         private static uint ReadUInt32LE(byte[] buf, int offset)
         {
             return (uint)(buf[offset] | (buf[offset + 1] << 8) | (buf[offset + 2] << 16) | (buf[offset + 3] << 24));
         }
 
+        /// <summary>Writes a 32-bit unsigned integer in little-endian order into <paramref name="buf"/>.</summary>
         private static void WriteUInt32LE(byte[] buf, int offset, uint val)
         {
             buf[offset] = (byte)(val & 0xFF);
@@ -670,6 +789,10 @@ namespace SilksongMobileAPI
             buf[offset + 3] = (byte)((val >> 24) & 0xFF);
         }
 
+        /// <summary>
+        /// Inspects PE headers and CLI COM descriptor directory to verify whether <paramref name="dllPath"/>
+        /// is a managed .NET assembly rather than a native C/C++ binary.
+        /// </summary>
         private static bool IsManagedDotNetAssembly(string dllPath)
         {
             try
@@ -681,8 +804,10 @@ namespace SilksongMobileAPI
                 if (peOffset < 0 || peOffset + 128 >= data.Length) return false;
                 if (data[peOffset] != 0x50 || data[peOffset + 1] != 0x45 || data[peOffset + 2] != 0 || data[peOffset + 3] != 0)
                     return false; // "PE\0\0"
+                // Account for PE32 (96-byte optional header base) vs PE32+ (112-byte base) before data directories
                 ushort magic = BitConverter.ToUInt16(data, peOffset + 24);
                 int dataDirOffset = peOffset + 24 + (magic == 0x20B ? 112 : 96);
+                // Directory index 14 is IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR (CLR header)
                 int cliHeaderOffset = dataDirOffset + (14 * 8);
                 if (cliHeaderOffset + 8 > data.Length) return false;
                 uint cliRva = BitConverter.ToUInt32(data, cliHeaderOffset);
@@ -691,10 +816,15 @@ namespace SilksongMobileAPI
             }
             catch
             {
+            // Always bypass the unguarded vanilla HighlightDefault implementation
                 return false;
             }
         }
 
+        /// <summary>
+        /// Strips native (unmanaged x86_64 C/C++) DLLs from an extracted mod directory and fails
+        /// validation if no managed .NET plugin DLLs remain.
+        /// </summary>
         private static bool ValidateExtractedModCompatibility(string targetDir, out string failReason)
         {
             failReason = "";
@@ -732,11 +862,16 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Pure-C# ZIP extractor supporting Store (0) and Deflate (8 via synthetic GZip wrapper)
+        /// entries while stripping <c>BepInEx/plugins/</c> prefixes and blocking directory traversal.
+        /// </summary>
         public static void ExtractZipBytesSafe(byte[] zipBytes, string targetDir)
         {
             if (zipBytes == null || zipBytes.Length < 22)
                 throw new InvalidDataException("Invalid or empty zip archive.");
 
+            // Scan backward for End of Central Directory signature (0x06054B50)
             int eocdPos = -1;
             int minSearch = Math.Max(0, zipBytes.Length - 65558);
             for (int i = zipBytes.Length - 22; i >= minSearch; i--)
@@ -776,6 +911,7 @@ namespace SilksongMobileAPI
                 if (string.IsNullOrEmpty(normName) || normName.EndsWith("/"))
                     continue;
 
+                // Flatten Thunderstore BepInEx/plugins/ nesting into the target mod folder
                 if (normName.StartsWith("BepInEx/plugins/", StringComparison.OrdinalIgnoreCase))
                     normName = normName.Substring("BepInEx/plugins/".Length);
                 else if (normName.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase))
@@ -810,6 +946,7 @@ namespace SilksongMobileAPI
                 }
                 else if (method == 8)
                 {
+                    // Wrap raw deflate stream in RFC 1952 GZip header + CRC32/ISIZE trailer for GZipStream
                     byte[] gzWrapped = new byte[10 + compSize + 8];
                     gzWrapped[0] = 0x1F;
                     gzWrapped[1] = 0x8B;
@@ -832,6 +969,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Returns true if <paramref name="depName"/> is supplied natively by BepInEx or IRIS mobile shims
+        /// and therefore must not be downloaded or overwritten from Thunderstore.
+        /// </summary>
         private static bool IsBuiltInOrNativeMobileDependency(string depName)
         {
             if (string.IsNullOrEmpty(depName)) return true;
@@ -861,6 +1002,10 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Recursively resolves missing compatible dependencies for <paramref name="target"/> in topological
+        /// install order, auto-enabling disabled dependencies already present on disk.
+        /// </summary>
         private void CollectMissingDependencies(OnlineModCatalogItem target, List<OnlineModCatalogItem> queue, HashSet<string> visited)
         {
             if (target == null || target.Dependencies == null || target.Dependencies.Count == 0) return;
@@ -923,6 +1068,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Initiates asynchronous download, extraction, and hot-loading of a compatible catalog mod.
+        /// </summary>
         public void InstallOnlineMod(OnlineModCatalogItem item, Action<float, string> onProgress = null, Action<bool, string> onComplete = null)
         {
             if (item == null || !item.IsCompatible) return;
@@ -942,6 +1090,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Coroutine that resolves missing package dependencies, tries multiple Thunderstore download mirrors,
+        /// extracts and validates Android compatibility, generates <c>credits.txt</c>, and hot-loads each package.
+        /// </summary>
         private IEnumerator InstallOnlineModRoutine(OnlineModCatalogItem item, Action<float, string> onProgress, Action<bool, string> onComplete)
         {
             item.InstallStatus = "Downloading";
@@ -984,6 +1136,7 @@ namespace SilksongMobileAPI
                 byte[] zipBytes = null;
                 string downloadError = "";
 
+                // Try Thunderstore CDN first, then catalog DownloadUrl, then redirect endpoint
                 string[] candidateUrls = new string[]
                 {
                     $"https://gcdn.thunderstore.io/live/repository/packages/{curPkg.Author}-{curPkg.PackageName}-{curPkg.Version}.zip",
@@ -1034,6 +1187,7 @@ namespace SilksongMobileAPI
                     curPkg.ErrorMessage = downloadError;
                     if (isDep)
                     {
+                        // Non-fatal for dependency failures so the main mod still attempts installation
                         SilksongMobileAPIPlugin.LogDiagnosticWarn($"[ModManager] Optional/dependency package '{curPkg.PackageName}' download failed ({downloadError}); continuing with main mod.");
                         continue;
                     }
@@ -1104,6 +1258,7 @@ namespace SilksongMobileAPI
                 onProgress?.Invoke(0.98f, isDep ? $"Loading {curPkg.PackageName}" : "Loading...");
                 yield return null;
 
+                // Dynamically adapt/patch and load the newly extracted mod assembly in-session
                 bool hotLoaded = SilksongMobileAPIPlugin.HotLoadInstalledModDirectory(targetDir);
                 curPkg.InstallStatus = "Installed";
                 curPkg.IsInstalled = true;
@@ -1118,6 +1273,10 @@ namespace SilksongMobileAPI
             onComplete?.Invoke(true, null);
         }
 
+        /// <summary>
+        /// Ensures a non-core mod directory containing a <c>manifest.json</c> or plugin DLL has a
+        /// <c>credits.txt</c> attribution file, deriving mod name and creator when missing.
+        /// </summary>
         public static void EnsureCreditsFileForModDir(string modDir)
         {
             if (string.IsNullOrEmpty(modDir) || !Directory.Exists(modDir)) return;
@@ -1151,6 +1310,7 @@ namespace SilksongMobileAPI
                         modName = jo.Value<string>("name") ?? "";
                         creator = jo.Value<string>("author") ?? jo.Value<string>("owner") ?? "";
                     }
+                    // Fall back to folder-name parsing if manifest.json is unreadable or malformed
                     catch { }
                 }
 
@@ -1181,6 +1341,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Writes a <c>credits.txt</c> attribution and takedown-notice file inside <paramref name="targetDir"/>.
+        /// </summary>
         public static void WriteModCreditsFile(string targetDir, string modName, string creator)
         {
             if (string.IsNullOrEmpty(targetDir) || !Directory.Exists(targetDir)) return;
@@ -1216,22 +1379,35 @@ namespace SilksongMobileAPI
     // =========================================================================
     public static class ModMenuResources
     {
+        /// <summary>Vanilla <c>TrajanPro-Regular</c> font (or fallback).</summary>
         public static Font TrajanRegular { get; private set; }
+        /// <summary>Vanilla <c>TrajanPro-Bold</c> font (or fallback).</summary>
         public static Font TrajanBold { get; private set; }
+        /// <summary>Vanilla <c>Perpetua</c> subtitle/description font (or fallback).</summary>
         public static Font Perpetua { get; private set; }
 
+        /// <summary>Animator controller for menu fleur headers (<c>Menu Animate In Out</c>).</summary>
         public static RuntimeAnimatorController MenuTopFleurAnimator { get; private set; }
+        /// <summary>Animator controller for button cursor fleurs (<c>Menu Fleur</c>).</summary>
         public static RuntimeAnimatorController MenuCursorAnimator { get; private set; }
+        /// <summary>Animator controller for button flash effects (<c>Menu Flash Effect</c>).</summary>
         public static RuntimeAnimatorController MenuButtonFlashAnimator { get; private set; }
+        /// <summary>Animator controller for text hide/show transitions (<c>TextHideShow</c>).</summary>
         public static RuntimeAnimatorController TextHideShowAnimator { get; private set; }
 
+        /// <summary>Fleur handle sprite used on native-style scrollbars.</summary>
         public static Sprite ScrollbarHandleSprite { get; private set; }
+        /// <summary>Vertical track sprite used behind native-style scrollbars.</summary>
         public static Sprite ScrollbarBackgroundSprite { get; private set; }
 
         private static bool _initialized;
         private static Sprite _fallbackLineSprite;
         private static Sprite _fallbackHandleSprite;
 
+        /// <summary>
+        /// Scans loaded Unity resources and <paramref name="ui"/> screens for native fonts,
+        /// animators, and scrollbar sprites, generating procedural fallback sprites if missing.
+        /// </summary>
         public static void EnsureLoaded(UIManager ui)
         {
             if (_initialized && TrajanBold != null && ScrollbarHandleSprite != null) return;
@@ -1345,10 +1521,12 @@ namespace SilksongMobileAPI
             }
             catch (System.Exception __apiEx_13) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L1222", __apiEx_13); }
 
+            // Cascade font fallbacks so text always has a valid Font
             if (TrajanBold == null) TrajanBold = HarmonyBridge.GetFallbackFont();
             if (TrajanRegular == null) TrajanRegular = TrajanBold;
             if (Perpetua == null) Perpetua = TrajanRegular;
 
+            // Procedurally synthesize scrollbar track and diamond-fleur handle sprites if vanilla sprites were absent
             if (ScrollbarBackgroundSprite == null)
             {
                 if (_fallbackLineSprite == null)
@@ -1395,6 +1573,7 @@ namespace SilksongMobileAPI
     // =========================================================================
     public sealed class EmptyRaycastGraphic : Graphic
     {
+        /// <summary>Clears all generated vertices while preserving raycast hit-testing bounds.</summary>
         protected override void OnPopulateMesh(VertexHelper vh)
         {
             vh.Clear();
@@ -1406,10 +1585,16 @@ namespace SilksongMobileAPI
     // =========================================================================
     public sealed class ModScrollPaneSelector : MonoBehaviour, ISelectHandler
     {
+        /// <summary>Scrolling content RectTransform containing the list items.</summary>
         public RectTransform PaneRect;
+        /// <summary>Viewport RectTransform used to compute visible window height.</summary>
         public RectTransform MaskRect;
+        /// <summary>Vertical scrollbar updated on axis selection.</summary>
         public Scrollbar Scrollbar;
 
+        /// <summary>
+        /// Scrolls <see cref="Scrollbar"/> to frame this row when selected via directional navigation.
+        /// </summary>
         public void OnSelect(BaseEventData eventData)
         {
             if (!(eventData is AxisEventData) || PaneRect == null || MaskRect == null || Scrollbar == null) return;
@@ -1434,11 +1619,18 @@ namespace SilksongMobileAPI
     // =========================================================================
     public sealed class ModHorizontalOptionController : MonoBehaviour, IMoveHandler
     {
+        /// <summary>Ordered option labels cycled by <see cref="Step"/>.</summary>
         public string[] Options = Array.Empty<string>();
+        /// <summary>Currently active index within <see cref="Options"/>.</summary>
         public int SelectedIndex;
+        /// <summary>Right-aligned UI text displaying the current option value.</summary>
         public Text ValueText;
+        /// <summary>Callback invoked with the new index whenever the selection changes.</summary>
         public Action<int> OnOptionChanged;
 
+        /// <summary>
+        /// Advances <see cref="SelectedIndex"/> with wrap-around, refreshes display text, and notifies listeners.
+        /// </summary>
         public void Step(int delta)
         {
             if (Options == null || Options.Length == 0) return;
@@ -1447,6 +1639,9 @@ namespace SilksongMobileAPI
             try { OnOptionChanged?.Invoke(SelectedIndex); } catch (System.Exception __apiEx_15) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L1323", __apiEx_15); }
         }
 
+        /// <summary>
+        /// Synchronizes <see cref="ValueText"/> with the clamped <see cref="SelectedIndex"/>.
+        /// </summary>
         public void RefreshText()
         {
             if (ValueText != null && Options != null && Options.Length > 0)
@@ -1456,6 +1651,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Handles Left/Right axis moves to step backward/forward through <see cref="Options"/>.
+        /// </summary>
         public void OnMove(AxisEventData eventData)
         {
             if (eventData == null) return;
@@ -1480,15 +1678,19 @@ namespace SilksongMobileAPI
         private static UIManager _ui;
         private static GameObject _buttonTemplate;
 
+        // Cached MenuScreen clones for the hub and its four sub-screens
         private static MenuScreen _mainModScreen;
         private static MenuScreen _installModsScreen;
         private static MenuScreen _uninstallModsScreen;
         private static MenuScreen _manageModsScreen;
         private static MenuScreen _advancedScreen;
 
+        /// <summary>Currently visible custom mod <see cref="MenuScreen"/>, or null when closed.</summary>
         public static MenuScreen CurrentCustomScreen { get; private set; }
+        /// <summary>True once <see cref="Inject"/> has hooked the main menu.</summary>
         public static bool HasInjectedMainMenu { get; set; }
 
+        // Return navigation state captured when entering the mod menu
         private static MainMenuState _previousMenuState = MainMenuState.MAIN_MENU;
         private static MenuScreen _previousScreen = null;
         private static bool _openedFromPauseMenu = false;
@@ -1505,10 +1707,14 @@ namespace SilksongMobileAPI
             "Search / Filter: SKINS & VISUALS"
         };
 
+        // Virtual keyboard search query state
         private static string _searchQuery = "";
         private static TouchScreenKeyboard _activeSearchKeyboard;
         private static bool _isPollingSearchKeyboard;
 
+        /// <summary>
+        /// Opens the mobile soft keyboard pre-filled with <c>_searchQuery</c> and starts polling for completion.
+        /// </summary>
         private static void OpenVirtualKeyboardForModSearch(Action onSearchUpdated)
         {
             try
@@ -1532,6 +1738,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Polls the active <see cref="TouchScreenKeyboard"/> each frame, updating <c>_searchQuery</c>
+        /// and rebuilding the active screen once the user submits or dismisses the keyboard.
+        /// </summary>
         private static IEnumerator CoPollModSearchKeyboard(Action onSearchUpdated)
         {
             _isPollingSearchKeyboard = true;
@@ -1562,6 +1772,9 @@ namespace SilksongMobileAPI
             _isPollingSearchKeyboard = false;
         }
 
+        /// <summary>
+        /// Case-insensitive search predicate checking <c>_searchQuery</c> against title, author, and description.
+        /// </summary>
         private static bool MatchesModSearchQuery(string title, string author, string description)
         {
             if (string.IsNullOrWhiteSpace(_searchQuery)) return true;
@@ -1571,6 +1784,7 @@ namespace SilksongMobileAPI
             if (!string.IsNullOrEmpty(description) && description.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) return true;
             return false;
         }
+        // Filter and Advanced Options UI state indices
         private static int _manageFilterMode = 0; // 0 = All, 1 = Enabled Only, 2 = Disabled Only
         private static readonly string[] ManageFilterLabels = new[]
         {
@@ -1581,10 +1795,14 @@ namespace SilksongMobileAPI
         private static int _syncRateIndex = 0; // 0 = 1 DAY, 1 = STARTUP, 2 = MANUAL
         private static int _preloadRateIndex = 0; // 0 = HIGH, 1 = LOW
 
+        // Reflection handles for MenuButtonList.entries (private nested Entry[] array)
         private static Type _entryType;
         private static FieldInfo _entriesField;
         private static FieldInfo _selectableField;
 
+        /// <summary>
+        /// Caches reflection metadata for <c>MenuButtonList.Entry</c> and its <c>entries</c>/<c>selectable</c> fields.
+        /// </summary>
         private static void InitReflection()
         {
             if (_entryType == null)
@@ -1598,6 +1816,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Prepares the stripped button template from <c>extrasMenuScreen</c> and injects a native
+        /// <c>"Mods"</c> button into Silksong's main menu button list.
+        /// </summary>
         public static void Inject(UIManager ui)
         {
             try
@@ -1610,6 +1832,7 @@ namespace SilksongMobileAPI
                 InitReflection();
                 ModMenuResources.EnsureLoaded(ui);
 
+                // Build reusable clean button template once from Extras -> Credits button
                 if (ui.extrasMenuScreen != null && _buttonTemplate == null)
                 {
                     Transform cred = ((Component)ui.extrasMenuScreen).transform.Find("Content/Credits");
@@ -1641,6 +1864,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Rebind existing ModsButton if main menu reloaded without destroying buttons
                 Transform existing = ((Component)ui.mainMenuButtons).transform.Find("ModsButton");
                 if (existing != null)
                 {
@@ -1653,6 +1877,7 @@ namespace SilksongMobileAPI
                     return;
                 }
 
+                // Clone Options button right after BossRushButton (or Options) and strip vanilla FSM/localization
                 MainMenuOptions mm = ui.mainMenuButtons;
                 if (mm == null || mm.optionsButton == null) return;
                 GameObject btnObj = UnityEngine.Object.Instantiate(mm.optionsButton.gameObject, ((Component)mm).transform, false);
@@ -1677,6 +1902,7 @@ namespace SilksongMobileAPI
                 btn.customGoBack = null;
                 btn.hasCancelEventTrigger = false;
                 btn.eventTrigger = null;
+                // Replace vanilla Submit listeners so tapping "Mods" opens our native mod menu hub
                 if (btn.OnSubmitPressed != null) btn.OnSubmitPressed.RemoveAllListeners();
                 btn.OnSubmitPressed = new UnityEvent();
                 btn.OnSubmitPressed.AddListener(() => OpenMainModMenuScreen());
@@ -1684,6 +1910,7 @@ namespace SilksongMobileAPI
                 Text txt = btnObj.GetComponentInChildren<Text>(true);
                 if (txt != null) txt.text = "Mods";
 
+                // Insert the new MenuButtonEntry into MenuButtonList at the target sibling slot via reflection
                 MenuButtonList list = ((Component)mm).GetComponent<MenuButtonList>();
                 if (list != null && _entriesField != null && _selectableField != null && _entryType != null)
                 {
@@ -1712,6 +1939,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Returns true if <paramref name="screen"/> is one of the four child mod menu sub-screens.
+        /// </summary>
         private static bool IsSubModScreen(MenuScreen screen)
         {
             return screen != null &&
@@ -1723,6 +1953,7 @@ namespace SilksongMobileAPI
 
         // Alias kept for compatibility with UIManagerModListHook and callers
         public static void OpenInstalledModsScreen() => OpenMainModMenuScreen();
+        /// <summary>Compatibility alias forwarding to <see cref="OpenInstallModsScreen"/>.</summary>
         public static void OpenStoreScreen() => OpenInstallModsScreen();
 
         // =====================================================================
@@ -1735,6 +1966,7 @@ namespace SilksongMobileAPI
             if (_ui == null || _ui.extrasMenuScreen == null) return;
             ModMenuResources.EnsureLoaded(_ui);
 
+            // Preserve return destination only when entering from outside the custom mod menu hierarchy
             if (CurrentCustomScreen == null || (!IsSubModScreen(CurrentCustomScreen) && CurrentCustomScreen != _mainModScreen))
             {
                 _previousMenuState = _ui.menuState;
@@ -1763,6 +1995,10 @@ namespace SilksongMobileAPI
             TransitionTo(_mainModScreen);
         }
 
+        /// <summary>
+        /// Clones <c>extrasMenuScreen</c>, strips PlayMaker FSM/Trigger behaviors, and rewires the
+        /// clone's back button to invoke <paramref name="onBackPressed"/>.
+        /// </summary>
         private static MenuScreen CreateCleanMenuScreenClone(string screenName, Action onBackPressed)
         {
             GameObject screenObj = UnityEngine.Object.Instantiate(_ui.extrasMenuScreen.gameObject, _ui.extrasMenuScreen.transform.parent, false);
@@ -1770,6 +2006,7 @@ namespace SilksongMobileAPI
             screenObj.SetActive(false);
             var screen = screenObj.GetComponent<MenuScreen>();
 
+            // Remove PlayMaker FSMs and event triggers that would fight custom screen state/back navigation
             foreach (var comp in screenObj.GetComponentsInChildren<Component>(true))
             {
                 if (comp != null && (comp.GetType().Name.Contains("Fsm") || comp.GetType().Name.Contains("Trigger")))
@@ -1781,6 +2018,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Hide default backButton since we place Search + Back in the ControlPane matching HK Modding API screenshots
             if (screen.backButton != null)
             {
                 foreach (var loc in screen.backButton.GetComponentsInChildren<AutoLocalizeTextUI>(true))
@@ -1803,6 +2041,7 @@ namespace SilksongMobileAPI
                 var backTxt = screen.backButton.GetComponentInChildren<Text>(true);
                 if (backTxt != null) backTxt.text = "BACK";
 
+                // Add PointerClick trigger so touch taps on BACK also work reliably
                 var backEt = screen.backButton.gameObject.GetComponent<EventTrigger>() ?? screen.backButton.gameObject.AddComponent<EventTrigger>();
                 backEt.triggers = new List<EventTrigger.Entry>();
                 var clickEntry = new EventTrigger.Entry { eventID = EventTriggerType.PointerClick };
@@ -1813,6 +2052,10 @@ namespace SilksongMobileAPI
             return screen;
         }
 
+        /// <summary>
+        /// Builds the top-level MODS hub menu containing entries for Profile/Configs, Install,
+        /// Uninstall, Manage, Import Mod/Save, Advanced Options, and Back.
+        /// </summary>
         private static void BuildMainModMenuScreen()
         {
             if (_mainModScreen == null)
@@ -2043,6 +2286,10 @@ namespace SilksongMobileAPI
             TransitionTo(_installModsScreen);
         }
 
+        /// <summary>
+        /// Filters <see cref="InGameModManager.OnlineCatalog"/> by <c>_searchQuery</c> and the active
+        /// category filter mode (<c>_installFilterMode</c>: Compatible, Unfiltered, Bosses, Crests/Skills, Skins).
+        /// </summary>
         private static List<OnlineModCatalogItem> GetFilteredInstallCatalog()
         {
             var all = InGameModManager.Instance.OnlineCatalog
@@ -2080,6 +2327,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Renders the paginated Thunderstore Install Mods screen with per-mod status tags, inline
+        /// download progress updates, search/filter controls, and wrap-around page buttons.
+        /// </summary>
         private static void BuildInstallModsScreen()
         {
             if (_installModsScreen == null)
@@ -2135,6 +2386,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Populate catalog rows for the active page
                 foreach (var item in pageItems)
                 {
                     string statusTag;
@@ -2193,6 +2445,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+                // Append wrap-around Previous Page control at bottom of list when paginated
             if (totalPages > 1 && pageItems.Count > 0)
             {
                 var prevBtn = CreateRowButton(
@@ -2212,6 +2465,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Bottom footer controls: virtual-keyboard search filter and Back button
             string queryDisplay = string.IsNullOrWhiteSpace(_searchQuery) ? "All (Tap to Type)" : $"'{_searchQuery}' (Tap to Edit)";
             string filterShort = InstallFilterLabels[_installFilterMode % InstallFilterLabels.Length].Replace("Search: ", "");
             string searchLabel = $"Search Mods: {queryDisplay}  <size=21>[{filterShort}]</size>";
@@ -2238,6 +2492,10 @@ namespace SilksongMobileAPI
             TransitionTo(_manageModsScreen);
         }
 
+        /// <summary>
+        /// Scans installed mods, filters by enabled state and search query, and builds horizontal
+        /// <c>ON</c>/<c>OFF</c> toggle rows for each mod.
+        /// </summary>
         private static void BuildManageModsScreen()
         {
             if (_manageModsScreen == null)
@@ -2336,6 +2594,10 @@ namespace SilksongMobileAPI
             TransitionTo(_uninstallModsScreen);
         }
 
+        /// <summary>
+        /// Builds the paginated Uninstall Mods screen listing non-core installed mods with KB sizes
+        /// and a two-tap confirmation safeguard before deletion.
+        /// </summary>
         private static void BuildUninstallModsScreen()
         {
             if (_uninstallModsScreen == null)
@@ -2348,6 +2610,7 @@ namespace SilksongMobileAPI
                 InGameModManager.Instance.ScanInstalledMods();
             }
 
+            // Never expose Core API modules (IRIS / SilksongMobileAPI) for deletion
             var allDeletable = InGameModManager.Instance != null
                 ? InGameModManager.Instance.InstalledMods.Where(m => m != null && !m.IsCore).ToList()
                 : new List<InstalledModItem>();
@@ -2356,6 +2619,7 @@ namespace SilksongMobileAPI
                 .Where(m => MatchesModSearchQuery(m.DisplayName, m.FolderName, m.Description))
                 .ToList();
 
+            // Clear stale search filter automatically if it hides every deletable mod
             if (deletableMods.Count == 0 && !string.IsNullOrWhiteSpace(_searchQuery) && allDeletable.Count > 0)
             {
                 _searchQuery = "";
@@ -2417,6 +2681,7 @@ namespace SilksongMobileAPI
                     Text rowTextRef = null;
                     MenuButton delBtn = CreateRowButton(scrollPaneRt, label, () =>
                     {
+                        // Two-tap delete safeguard: first tap arms confirmation, second tap deletes
                         if (!capturedMod.PendingDeleteConfirm)
                         {
                             foreach (var m in allDeletable) m.PendingDeleteConfirm = false;
@@ -2484,6 +2749,10 @@ namespace SilksongMobileAPI
             TransitionTo(_advancedScreen);
         }
 
+        /// <summary>
+        /// Populates the Advanced Options screen with compatibility/logging/gameplay toggles,
+        /// hotkey panel shortcut, crest/skill unlock, save backup, and defaults reset.
+        /// </summary>
         private static void BuildAdvancedScreen()
         {
             if (_advancedScreen == null)
@@ -2503,6 +2772,7 @@ namespace SilksongMobileAPI
             var maskRt = scrollPaneRt.parent as RectTransform;
             List<Selectable> selectables = new List<Selectable>();
 
+            // Option toggles matching native horizontal option rows
             var syncRow = CreateHorizontalOptionRow(
                 scrollPaneRt,
                 "MOD LIST SYNCHRONIZATION:",
@@ -2548,6 +2818,7 @@ namespace SilksongMobileAPI
                 idx => HarmonyBridge.FreeWeaverAttacksNoSilkDrain = (idx == 1));
             if (silkRow != null) { AttachScrollSelector(silkRow, scrollPaneRt, maskRt, scrollbar); selectables.Add(silkRow); }
 
+            // Action rows: IMGUI Hotkeys panel, crest/skill unlocker, save export, reset
             var keysBtn = CreateRowButton(scrollPaneRt, "MOD KEYS & CONFIGS (HOTKEYS / SETTINGS)", () =>
             {
                 CloseModMenu();
@@ -2701,6 +2972,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Ensures the <c>Stitchwork/Skins</c> directory exists before launching plugin/skin import.
+        /// </summary>
         private static void InvokeImportSkin()
         {
             try
@@ -2712,6 +2986,9 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_17) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L2492", __apiEx_17); }
         }
 
+        /// <summary>
+        /// Reflects <c>BepInEx.BepInExLoader.ImportSaveData</c> to import a Silksong save file.
+        /// </summary>
         private static void InvokeBepInExImportSave()
         {
             try
@@ -2773,6 +3050,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Reflects <c>BepInEx.BepInExLoader.ExportSaveData</c> and exports the first <c>user*.dat</c>
+        /// save found under <see cref="Paths.SaveDataPath"/> or <see cref="Application.persistentDataPath"/>.
+        /// </summary>
         private static void InvokeBepInExExportSave()
         {
             try
@@ -2814,6 +3095,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Polls at 2s, 3s, and 5s intervals after launching an external import picker so newly
+        /// imported top-level PC mod DLLs are organized and discovered by <see cref="InGameModManager"/>.
+        /// </summary>
         private static IEnumerator CoRescanAfterImport()
         {
             float[] waits = new float[] { 2.0f, 3.0f, 5.0f };
@@ -2856,6 +3141,7 @@ namespace SilksongMobileAPI
                 if (comp != null && (comp.GetType().Name.Contains("Fsm") || comp.GetType().Name.Contains("Trigger")))
                     UnityEngine.Object.DestroyImmediate(comp);
             }
+            // Remove leftover decorative children (fleurs/cursors) that hold no Text component
             for (int i = obj.transform.childCount - 1; i >= 0; i--)
             {
                 var ch = obj.transform.GetChild(i);
@@ -2866,6 +3152,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Attaches <see cref="ModScrollPaneSelector"/> to <paramref name="sel"/> so gamepad/keyboard
+        /// selection automatically scrolls the enclosing scroll viewport.
+        /// </summary>
         private static void AttachScrollSelector(Selectable sel, RectTransform paneRt, RectTransform maskRt, Scrollbar sb)
         {
             if (sel == null || paneRt == null || maskRt == null || sb == null) return;
@@ -2875,6 +3165,10 @@ namespace SilksongMobileAPI
             sps.Scrollbar = sb;
         }
 
+        /// <summary>
+        /// Builds a horizontal option selector row (title, optional subtitle, right-aligned option value)
+        /// from <c>_buttonTemplate</c> and wires submit/tap events to cycle <see cref="ModHorizontalOptionController"/>.
+        /// </summary>
         private static MenuButton CreateHorizontalOptionRow(
             Transform parent,
             string label,
@@ -2961,6 +3255,7 @@ namespace SilksongMobileAPI
             ctrl.OnOptionChanged = onChanged;
             ctrl.RefreshText();
 
+            // Deduplicate click and submit callbacks fired within the same frame
             int lastClickFrame = -1;
             Action stepAction = () =>
             {
@@ -2969,6 +3264,7 @@ namespace SilksongMobileAPI
                 ctrl.Step(1);
             };
 
+            // Strip native MenuButton visuals/FSM links and wire submit action
             MenuButton btn = obj.GetComponentInChildren<MenuButton>(true);
             if (btn != null)
             {
@@ -2988,6 +3284,7 @@ namespace SilksongMobileAPI
                 btn.OnSubmitPressed.AddListener(() => stepAction());
             }
 
+            // Invisible full-row hitbox so taps anywhere on the row trigger option cycling (unless dragging)
             var rootHitbox = obj.GetComponent<EmptyRaycastGraphic>() ?? obj.AddComponent<EmptyRaycastGraphic>();
             rootHitbox.raycastTarget = true;
 
@@ -3004,6 +3301,10 @@ namespace SilksongMobileAPI
             return btn;
         }
 
+        /// <summary>
+        /// Instantiates a styled <see cref="MenuButton"/> row from <c>_buttonTemplate</c>, exposes its
+        /// <see cref="Text"/> component for dynamic updates, and wires submit and touch click events.
+        /// </summary>
         private static MenuButton CreateRowButton(
             Transform parent,
             string label,
@@ -3022,6 +3323,7 @@ namespace SilksongMobileAPI
 
             StripButtonVisualArtifacts(obj);
 
+            // Prevent double execution when both MenuButton submit and PointerClick trigger on one tap
             int lastClickFrame = -1;
             Action invokeOncePerFrame = () =>
             {
@@ -3097,11 +3399,18 @@ namespace SilksongMobileAPI
             return btn;
         }
 
+        /// <summary>
+        /// Convenience overload of <see cref="CreateRowButton"/> for centered rows that do not require
+        /// retaining a reference to the row <see cref="Text"/> component.
+        /// </summary>
         private static MenuButton CreateRowButton(Transform parent, string label, Action onClick, int fontSize = 30, float rowHeight = 56f)
         {
             return CreateRowButton(parent, label, onClick, out _, fontSize, rowHeight, TextAnchor.MiddleCenter);
         }
 
+        /// <summary>
+        /// Sets the top header title text, font, and top-anchored rect of a cloned <see cref="MenuScreen"/>.
+        /// </summary>
         private static void SetScreenTitle(MenuScreen screen, string title)
         {
             if (screen == null) return;
@@ -3129,6 +3438,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Wires wrap-around explicit vertical navigation across <paramref name="selectables"/> and
+        /// populates the screen's <see cref="MenuButtonList"/> entries array via reflection.
+        /// </summary>
         private static void WireScreenButtons(MenuScreen screen, List<Selectable> selectables)
         {
             if (screen == null || selectables == null) return;
@@ -3152,7 +3465,9 @@ namespace SilksongMobileAPI
                 };
             }
 
+            // Rebuild MenuButtonList's internal Entries array via reflection
             Array newArr = Array.CreateInstance(_entryType, validSelectables.Count);
+            // Set explicit vertical navigation chain (like ChainedNavGraph in HK Modding API)
             for (int i = 0; i < validSelectables.Count; i++)
             {
                 object entry = Activator.CreateInstance(_entryType, true);
@@ -3177,12 +3492,19 @@ namespace SilksongMobileAPI
             catch (System.Exception __apiEx_19) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L2890", __apiEx_19); }
         }
 
+        /// <summary>
+        /// Starts a menu transition coroutine to display <paramref name="targetScreen"/>.
+        /// </summary>
         private static void TransitionTo(MenuScreen targetScreen)
         {
             if (_ui == null || targetScreen == null) return;
             _ui.StartCoroutine(TransitionRoutine(targetScreen));
         }
 
+        /// <summary>
+        /// Hides whichever screen or main-menu title elements are currently visible, sets custom
+        /// <see cref="MainMenuState"/>, and reveals <paramref name="targetScreen"/>.
+        /// </summary>
         private static IEnumerator TransitionRoutine(MenuScreen targetScreen)
         {
             if (_ui.gameTitle == null)
@@ -3220,22 +3542,33 @@ namespace SilksongMobileAPI
                 _ui.gameTitle.color = new Color(_ui.gameTitle.color.r, _ui.gameTitle.color.g, _ui.gameTitle.color.b, 0f);
             }
 
+            // Custom sentinel state prevents UIManager back/state checks from clobbering custom screens
             _ui.menuState = (MainMenuState)16978;
             CurrentCustomScreen = targetScreen;
             yield return _ui.StartCoroutine(_ui.ShowMenu(targetScreen));
         }
 
+        /// <summary>
+        /// Starts the coroutine that closes the active custom mod menu and returns to the prior screen.
+        /// </summary>
         public static void CloseModMenu()
         {
             if (_ui == null) return;
             _ui.StartCoroutine(CloseModMenuRoutine());
         }
 
+        /// <summary>
+        /// Alias for <see cref="CloseModMenu"/> used by Back buttons returning out of the mod menu.
+        /// </summary>
         public static void CloseToMainMenu()
         {
             CloseModMenu();
         }
 
+        /// <summary>
+        /// Hides <see cref="CurrentCustomScreen"/> and restores the originating previous screen,
+        /// pause menu, or main menu with logo/subtitle fade-in.
+        /// </summary>
         private static IEnumerator CloseModMenuRoutine()
         {
             if (CurrentCustomScreen != null)
@@ -3288,6 +3621,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Handles hardware/Cancel back navigation while a custom mod menu screen is active.
+        /// </summary>
         public static bool HandleGoBack(UIManager ui)
         {
             if (IsSubModScreen(CurrentCustomScreen))
@@ -3310,15 +3646,21 @@ namespace SilksongMobileAPI
     [HarmonyPatch(typeof(UIManager), "Start")]
     internal static class UIManagerStartNativeMenuPatch
     {
+        /// <summary>Triggers <see cref="NativeModMenu.Inject"/> once <see cref="UIManager"/> initializes.</summary>
         private static void Postfix(UIManager __instance)
         {
             NativeModMenu.Inject(__instance);
         }
     }
 
+    /// <summary>
+    /// Harmony prefix on <c>UIManager.UIGoBack</c> that routes back button presses through
+    /// <see cref="NativeModMenu.HandleGoBack"/> when a custom mod menu screen is open.
+    /// </summary>
     [HarmonyPatch(typeof(UIManager), "UIGoBack")]
     internal static class UIManagerNativeGoBackPatch
     {
+        /// <summary>Intercepts back navigation for active custom mod screens and skips vanilla handling.</summary>
         private static bool Prefix(UIManager __instance, ref bool __result)
         {
             if (NativeModMenu.CurrentCustomScreen != null && NativeModMenu.CurrentCustomScreen.gameObject.activeInHierarchy)
@@ -3336,6 +3678,10 @@ namespace SilksongMobileAPI
     [HarmonyPatch(typeof(MenuScreen), nameof(MenuScreen.HighlightDefault))]
     public static class MenuScreenHighlightDefaultCrashGuard
     {
+        /// <summary>
+        /// Safely selects the first interactable item, destroys Animators on inactive children,
+        /// and triggers the show animation on the first active valid Animator. Always skips original.
+        /// </summary>
         public static bool Prefix(MenuScreen __instance)
         {
             try
@@ -3356,6 +3702,7 @@ namespace SilksongMobileAPI
                     if (item == null) continue;
                     if (!item.gameObject.activeInHierarchy)
                     {
+                        // Inactive child Animators can SIGSEGV when triggered in native UI; strip them safely
                         Animator inactiveAnim = item.GetComponent<Animator>();
                         if (inactiveAnim != null)
                         {
@@ -3385,9 +3732,17 @@ namespace SilksongMobileAPI
         }
     }
 
+    /// <summary>
+    /// Harmony prefix on <c>UIManager.ShowMenu</c> that strips uninitialized or inactive fleur Animators
+    /// before Silksong attempts to animate them.
+    /// </summary>
     [HarmonyPatch(typeof(UIManager), "ShowMenu")]
     public static class UIManagerShowMenuCrashGuard
     {
+        /// <summary>
+        /// Nulls out <c>topFleur</c> and <c>bottomFleur</c> on <paramref name="menu"/> when their
+        /// Animator lacks a controller or is inactive.
+        /// </summary>
         public static void Prefix(MenuScreen menu)
         {
             if (menu == null) return;
@@ -3411,15 +3766,26 @@ namespace SilksongMobileAPI
     // =========================================================================
     public sealed class IrisProfileModEntry
     {
+        /// <summary>Canonical package identifier (<c>Author-PackageName</c> or folder name).</summary>
         public string PackageId = "";
+        /// <summary>Thunderstore package author/namespace if known.</summary>
         public string Author = "";
+        /// <summary>Thunderstore package name without author or version suffix.</summary>
         public string PackageName = "";
+        /// <summary>Human-readable display title shown in the profile UI.</summary>
         public string DisplayName = "";
+        /// <summary>Recorded mod version string.</summary>
         public string Version = "1.0.0";
+        /// <summary>Whether the mod was enabled when synced to the profile.</summary>
         public bool Enabled = true;
+        /// <summary>Dependency identifiers read from the mod's <c>manifest.json</c>.</summary>
         public List<string> Dependencies = new List<string>();
     }
 
+    /// <summary>
+    /// UGUI component that pulses a button's background color and updates its label when an IRIS
+    /// remote update is available and not yet pending restart.
+    /// </summary>
     public sealed class IrisUpdateBlinkBehavior : MonoBehaviour
     {
         private UnityEngine.UI.Image _img;
@@ -3430,6 +3796,9 @@ namespace SilksongMobileAPI
         private Color _blinkA;
         private Color _blinkB;
 
+        /// <summary>
+        /// Binds the target graphic, text component, default/alert labels, and blink palette.
+        /// </summary>
         public void Init(UnityEngine.UI.Image img, UnityEngine.UI.Text txt, string normalText, string alertText, Color normalCol, Color blinkA, Color blinkB)
         {
             _img = img;
@@ -3443,6 +3812,9 @@ namespace SilksongMobileAPI
 
         private bool _wasBlinking;
 
+        /// <summary>
+        /// Animates the color pulse using unscaled time while an update is ready, or restores defaults.
+        /// </summary>
         private void Update()
         {
             if (_img == null) return;
@@ -3465,19 +3837,32 @@ namespace SilksongMobileAPI
         }
     }
 
+    /// <summary>
+    /// Handles GitHub OTA version checks against <c>plugin.json</c>, title-screen toast alerts,
+    /// and atomic download/backup/replacement of <c>IRIS.dll</c>.
+    /// </summary>
     public static class IrisRemoteUpdater
     {
         public const string CurrentVersionText = "2.9.8.58";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
+        /// <summary>True while an asynchronous manifest version check is in flight.</summary>
         public static bool IsChecking { get; private set; }
+        /// <summary>True while <c>IRIS.dll</c> is downloading or being written to disk.</summary>
         public static bool IsDownloading { get; private set; }
+        /// <summary>True when the remote manifest reports a newer version than <see cref="CurrentVersionText"/>.</summary>
         public static bool IsUpdateAvailable { get; private set; }
+        /// <summary>True after a new <c>IRIS.dll</c> has been written to disk and awaits a game restart.</summary>
         public static bool UpdateAppliedPendingRestart { get; private set; }
+        /// <summary>Version string parsed from the latest checked remote manifest.</summary>
         public static string RemoteVersionText { get; private set; } = "";
+        /// <summary>Latest human-readable status message describing check or download progress.</summary>
         public static string StatusMessage { get; private set; } = $"IRIS v{CurrentVersionText} (Not checked yet)";
         private static bool _startupCheckScheduled;
 
+        /// <summary>
+        /// Returns a formatted one-line status banner summarizing updater state for menus.
+        /// </summary>
         public static string GetStatusBannerText()
         {
             if (UpdateAppliedPendingRestart)
@@ -3491,6 +3876,9 @@ namespace SilksongMobileAPI
             return StatusMessage;
         }
 
+        /// <summary>
+        /// Schedules a one-time delayed update check shortly after plugin initialization.
+        /// </summary>
         public static void ScheduleStartupCheck()
         {
             if (_startupCheckScheduled) return;
@@ -3501,12 +3889,18 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Waits 3 real-time seconds after boot before checking GitHub so startup stays responsive.
+        /// </summary>
         private static IEnumerator CoDelayedStartupCheck()
         {
             yield return new WaitForSecondsRealtime(3.0f);
             StartCheckForUpdates(null);
         }
 
+        /// <summary>
+        /// Begins checking the remote manifest for a newer IRIS version unless a check or download is active.
+        /// </summary>
         public static void StartCheckForUpdates(Action onDone)
         {
             if (IsChecking || IsDownloading) return;
@@ -3514,6 +3908,9 @@ namespace SilksongMobileAPI
             SilksongMobileAPIPlugin.Instance.StartCoroutine(CoCheckForUpdates(onDone));
         }
 
+        /// <summary>
+        /// Begins downloading and applying the updated <c>IRIS.dll</c> unless a download is already running.
+        /// </summary>
         public static void StartDownloadAndApplyUpdate(Action onDone)
         {
             if (IsDownloading) return;
@@ -3521,12 +3918,18 @@ namespace SilksongMobileAPI
             SilksongMobileAPIPlugin.Instance.StartCoroutine(CoDownloadAndApplyUpdate(onDone));
         }
 
+        /// <summary>
+        /// Returns the configured remote manifest URL override, or <see cref="DefaultManifestUrl"/>.
+        /// </summary>
         private static string GetManifestUrl()
         {
             string cfgUrl = SilksongMobileAPIPlugin.CfgRemoteManifestUrl?.Value;
             return !string.IsNullOrWhiteSpace(cfgUrl) ? cfgUrl.Trim() : DefaultManifestUrl;
         }
 
+        /// <summary>
+        /// Resolves the sibling <c>IRIS.dll</c> download URL relative to <paramref name="manifestUrl"/>.
+        /// </summary>
         private static string GetDllUrlFromManifest(string manifestUrl)
         {
             int slash = manifestUrl.LastIndexOf('/');
@@ -3535,6 +3938,9 @@ namespace SilksongMobileAPI
             return "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/IRIS.dll";
         }
 
+        /// <summary>
+        /// Extracts a 3- or 4-part dotted semantic version from arbitrary text and parses it into <see cref="Version"/>.
+        /// </summary>
         private static bool TryParseVersionString(string text, out Version parsed, out string cleanText)
         {
             parsed = null;
@@ -3546,6 +3952,9 @@ namespace SilksongMobileAPI
             return Version.TryParse(cleanText, out parsed);
         }
 
+        /// <summary>
+        /// Extracts the <c>"Name"</c> property value from raw <c>plugin.json</c> text using regex.
+        /// </summary>
         private static string ExtractJsonNameField(string json)
         {
             if (string.IsNullOrEmpty(json)) return "";
@@ -3553,6 +3962,10 @@ namespace SilksongMobileAPI
             return m.Success ? m.Groups[1].Value : "";
         }
 
+        /// <summary>
+        /// Fetches the remote <c>plugin.json</c> manifest with cache-busting headers and compares its
+        /// embedded version against <see cref="CurrentVersionText"/>.
+        /// </summary>
         private static IEnumerator CoCheckForUpdates(Action onDone)
         {
             IsChecking = true;
@@ -3603,6 +4016,9 @@ namespace SilksongMobileAPI
             try { onDone?.Invoke(); } catch { }
         }
 
+        /// <summary>
+        /// Locates the on-device <c>00_IRIS</c> plugin directory via assembly location or <c>BepInEx/plugins/00_IRIS</c>.
+        /// </summary>
         private static string ResolveIrisPluginDir()
         {
             try
@@ -3615,26 +4031,33 @@ namespace SilksongMobileAPI
                         return dir;
                 }
             }
+            // Assembly.Location can be empty under IL2CPP/memory-loaded plugins; fall back to plugin path
             catch { }
             try
             {
                 string fallback = Path.Combine(BepInEx.Paths.PluginPath, "00_IRIS");
                 if (Directory.Exists(fallback)) return fallback;
             }
+            // Ignore missing/malformed manifest.json and return whatever dependencies were parsed
             catch { }
             return null;
         }
 
+        // Modal update progress overlay UI references
         private static GameObject _updatingOverlayGo;
         private static UnityEngine.UI.Text _updatingTitleText;
         private static UnityEngine.UI.Text _updatingDetailText;
         private static UnityEngine.UI.Image _updatingFillImg;
         private static GameObject _updatingCloseBtnGo;
 
+        // Title-screen update notification toast state
         private static GameObject _menuToastGo;
         private static bool _menuToastShownThisVisit;
         private static bool _menuToastRunning;
 
+        /// <summary>
+        /// Scene-load hook that triggers the update toast on <c>Menu_Title</c> and tears it down elsewhere.
+        /// </summary>
         public static void OnSceneLoadedForToast(string sceneName)
         {
             if (string.Equals(sceneName, "Menu_Title", StringComparison.OrdinalIgnoreCase))
@@ -3649,6 +4072,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Displays the top-screen update notification toast once per <c>Menu_Title</c> visit when an update is pending.
+        /// </summary>
         public static void TryShowMenuUpdateToastIfNeeded()
         {
             if (!IsUpdateAvailable || UpdateAppliedPendingRestart || _menuToastShownThisVisit || _menuToastRunning)
@@ -3661,6 +4087,9 @@ namespace SilksongMobileAPI
             SilksongMobileAPIPlugin.Instance.StartCoroutine(CoShowMenuUpdateToast());
         }
 
+        /// <summary>
+        /// Immediately destroys the active update toast canvas if it exists.
+        /// </summary>
         private static void DestroyMenuToastImmediate()
         {
             if (_menuToastGo != null)
@@ -3671,6 +4100,9 @@ namespace SilksongMobileAPI
             _menuToastRunning = false;
         }
 
+        /// <summary>
+        /// Builds a temporary overlay toast banner at the top of <c>Menu_Title</c> and dismisses it after 3 seconds.
+        /// </summary>
         private static IEnumerator CoShowMenuUpdateToast()
         {
             DestroyMenuToastImmediate();
@@ -3728,6 +4160,7 @@ namespace SilksongMobileAPI
                 yield break;
             }
 
+            // Keep toast visible for up to 3s unless the player leaves Menu_Title or applies the update
             var myToast = _menuToastGo;
             float elapsed = 0f;
             while (elapsed < 3.0f && _menuToastGo == myToast)
@@ -3741,6 +4174,9 @@ namespace SilksongMobileAPI
             if (_menuToastGo == myToast) DestroyMenuToastImmediate();
         }
 
+        /// <summary>
+        /// Creates or updates a full-screen modal card displaying OTA update download/install progress.
+        /// </summary>
         private static void ShowUpdatingOverlay(string title, string detail, float progress, bool showClose, Color? titleColor = null)
         {
             try
@@ -3862,6 +4298,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Destroys the OTA update progress overlay and clears its cached UI component references.
+        /// </summary>
         private static void HideUpdatingOverlay()
         {
             if (_updatingOverlayGo != null)
@@ -3875,6 +4314,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Downloads the remote <c>IRIS.dll</c> and <c>plugin.json</c>, validates the PE <c>MZ</c> header
+        /// and minimum payload size, swaps the DLL atomically with a <c>.bak</c> rollback, and updates status.
+        /// </summary>
         private static IEnumerator CoDownloadAndApplyUpdate(Action onDone)
         {
             IsDownloading = true;
@@ -3921,6 +4364,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Sanity-check download size (>= 50 KB) and DOS/PE magic bytes ("MZ") before overwriting plugin DLL
             if (dllBytes == null || dllBytes.Length < 50000 || dllBytes[0] != 0x4D || dllBytes[1] != 0x5A)
             {
                 StatusMessage = $"Update aborted: downloaded IRIS.dll is invalid ({dllBytes?.Length ?? 0} bytes).";
@@ -3931,6 +4375,7 @@ namespace SilksongMobileAPI
                 yield break;
             }
 
+            // Fetch latest plugin.json so the local manifest version stays synchronized with IRIS.dll
             string manifestJson = null;
             using (UnityWebRequest mReq = UnityWebRequest.Get(manifestUrl + "?t=" + DateTime.UtcNow.Ticks))
             {
@@ -3968,6 +4413,7 @@ namespace SilksongMobileAPI
             }
             catch (Exception ex)
             {
+                // Roll back from .bak if the old DLL was deleted before Move completed
                 string dllPathRb = Path.Combine(irisDir, "IRIS.dll");
                 string bakPathRb = Path.Combine(irisDir, "IRIS.dll.bak");
                 if (!File.Exists(dllPathRb) && File.Exists(bakPathRb))
@@ -3984,12 +4430,21 @@ namespace SilksongMobileAPI
         }
     }
 
+    /// <summary>
+    /// UGUI pointer-hold handler requiring a continuous 3-second press to trigger batch download
+    /// of missing profile mods and their dependencies.
+    /// </summary>
     public sealed class IrisProfileHoldDownloadBehavior : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IPointerExitHandler
     {
+        /// <summary>Horizontal fill bar scaled proportionally to hold or download progress.</summary>
         public RectTransform FillRect;
+        /// <summary>Full-width pixel size of the fill bar when at 100%.</summary>
         public float MaxWidth = 960f;
+        /// <summary>Prompt and live progress text displayed inside the hold button.</summary>
         public Text LabelText;
+        /// <summary>Number of missing profile mods shown in the hold prompt.</summary>
         public int MissingCount;
+        /// <summary>Callback invoked once the pointer has been held continuously for 3 seconds.</summary>
         public Action OnHoldCompleted;
 
         private bool _isHolding;
@@ -3997,6 +4452,7 @@ namespace SilksongMobileAPI
         private float _holdSeconds;
         private const float RequiredHoldDuration = 3.0f;
 
+        /// <summary>Starts hold tracking on pointer press unless missing mods are already downloading.</summary>
         public void OnPointerDown(PointerEventData eventData)
         {
             if (IrisProfileManager.IsDownloadingMissingMods) return;
@@ -4004,16 +4460,21 @@ namespace SilksongMobileAPI
             _triggered = false;
         }
 
+        /// <summary>Cancels active hold state when the user lifts their finger/pointer.</summary>
         public void OnPointerUp(PointerEventData eventData)
         {
             _isHolding = false;
         }
 
+        /// <summary>Cancels active hold state if the pointer slides off the button.</summary>
         public void OnPointerExit(PointerEventData eventData)
         {
             _isHolding = false;
         }
 
+        /// <summary>
+        /// Drives live batch-download progress display, 3-second hold accumulation, or release decay.
+        /// </summary>
         private void Update()
         {
             if (IrisProfileManager.IsDownloadingMissingMods)
@@ -4047,6 +4508,7 @@ namespace SilksongMobileAPI
             }
             else if (!_triggered && _holdSeconds > 0f)
             {
+                // Smoothly decay fill bar back to 0 when released before completion
                 _holdSeconds = Mathf.Max(0f, _holdSeconds - Time.unscaledDeltaTime * 2.5f);
                 float ratio = Mathf.Clamp01(_holdSeconds / RequiredHoldDuration);
                 if (FillRect != null)
@@ -4057,18 +4519,33 @@ namespace SilksongMobileAPI
         }
     }
 
+    /// <summary>
+    /// Manages user mod profiles persisted as <c>iris_profile.jsonc</c>, including device sync,
+    /// Android file-manager import/export, diff computation, and batch download of missing mods.
+    /// </summary>
     public static class IrisProfileManager
     {
+        /// <summary>Editable display name for the active profile.</summary>
         public static string CurrentProfileName = "Pharloom Wanderer";
+        /// <summary>List of mods recorded in the currently loaded profile.</summary>
         public static readonly List<IrisProfileModEntry> ProfileMods = new List<IrisProfileModEntry>();
+        /// <summary>Most recent status message from profile load, sync, export, or download operations.</summary>
         public static string LastStatusMessage = "Profile ready.";
+        /// <summary>True while <see cref="CoDownloadMissingModsRoutine"/> is downloading missing profile mods.</summary>
         public static bool IsDownloadingMissingMods { get; private set; }
+        /// <summary>Normalized 0..1 progress across all missing profile mod downloads.</summary>
         public static float DownloadOverallProgress { get; private set; }
+        /// <summary>Human-readable status of the active missing-mod download step.</summary>
         public static string DownloadStatusText { get; private set; } = "";
 
+        // Lazy-load guard and IMGUI 3-second hold accumulator for downloading missing mods
         private static bool _loaded;
         private static float _imguiHoldTimer;
 
+        /// <summary>
+        /// Primary path to <c>iris_profile.jsonc</c> under BepInEx root (or Unity persistent data path),
+        /// creating the target directory if it does not yet exist.
+        /// </summary>
         public static string ProfileFilePath
         {
             get
@@ -4080,12 +4557,17 @@ namespace SilksongMobileAPI
                 }
                 if (!Directory.Exists(rootDir))
                 {
+                    // Best-effort directory creation; path may still be resolved even if creation fails
                     try { Directory.CreateDirectory(rootDir); } catch { }
                 }
                 return Path.Combine(rootDir, "iris_profile.jsonc");
             }
         }
 
+        /// <summary>
+        /// Secondary mirror path to <c>iris_profile.jsonc</c> inside the BepInEx config directory,
+        /// ensuring the config folder exists before returning the path.
+        /// </summary>
         public static string ConfigMirrorProfileFilePath
         {
             get
@@ -4097,12 +4579,17 @@ namespace SilksongMobileAPI
                 }
                 if (!Directory.Exists(cfgDir))
                 {
+                    // Best-effort creation of fallback config folder
                     try { Directory.CreateDirectory(cfgDir); } catch { }
                 }
                 return Path.Combine(cfgDir, "iris_profile.jsonc");
             }
         }
 
+        /// <summary>
+        /// Loads the active profile once from the primary or config-mirror file, or initializes
+        /// a fresh profile from currently installed device mods if neither file exists.
+        /// </summary>
         public static void EnsureLoaded()
         {
             if (_loaded) return;
@@ -4114,6 +4601,7 @@ namespace SilksongMobileAPI
             }
             else if (File.Exists(ConfigMirrorProfileFilePath))
             {
+                // Migrate mirror copy back to primary location
                 LoadProfileFromFile(ConfigMirrorProfileFilePath);
                 SaveProfileToFile(ProfileFilePath);
             }
@@ -4123,6 +4611,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Updates <see cref="CurrentProfileName"/> after trimming whitespace and persists the profile.
+        /// </summary>
         public static void SetProfileName(string name)
         {
             EnsureLoaded();
@@ -4134,6 +4625,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Rescans installed mods and overwrites <see cref="ProfileMods"/> with the current device set
+        /// (excluding core IRIS packages and excluded mod identifiers), then saves to disk.
+        /// </summary>
         public static void SyncDeviceModsToProfile()
         {
             try
@@ -4176,6 +4671,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Extracts Thunderstore author and package name components from hyphenated mod folder names
+        /// (handling <c>Author-Pkg-Version</c>, <c>Pkg-Version</c>, <c>Author-Pkg</c>, and plain names).
+        /// </summary>
         private static void ParseAuthorAndPackage(string folderName, string displayName, out string author, out string pkgName)
         {
             author = "";
@@ -4183,8 +4682,10 @@ namespace SilksongMobileAPI
             if (string.IsNullOrEmpty(folderName)) return;
 
             var parts = folderName.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries);
+            // Format: Author-Package[-SubParts]-1.2.3
             if (parts.Length >= 3 && char.IsDigit(parts[parts.Length - 1][0]))
             {
+                    // Format: Author-Package
                 author = parts[0];
                 pkgName = string.Join("-", parts, 1, parts.Length - 2);
             }
@@ -4192,6 +4693,7 @@ namespace SilksongMobileAPI
             {
                 if (char.IsDigit(parts[1][0]))
                 {
+                    // Format: Package-1.2.3 (no author prefix)
                     pkgName = parts[0];
                 }
                 else
@@ -4206,6 +4708,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Reads the <c>dependencies</c> string array from a mod folder's <c>manifest.json</c> if present.
+        /// </summary>
         private static List<string> ReadManifestDependencies(string modDir)
         {
             var list = new List<string>();
@@ -4228,10 +4733,15 @@ namespace SilksongMobileAPI
                     }
                 }
             }
+                // Scoped storage on newer Android versions may deny direct Download access
             catch { }
             return list;
         }
 
+        /// <summary>
+        /// Serializes the active profile as commented JSONC and writes it to <paramref name="path"/>
+        /// plus best-effort mirrors at the primary, config, and Android Download locations.
+        /// </summary>
         public static void SaveProfileToFile(string path)
         {
             try
@@ -4244,6 +4754,7 @@ namespace SilksongMobileAPI
                 };
 
                 var modsArr = new JArray();
+            // Check each profile entry against installed mods
                 foreach (var pm in ProfileMods)
                 {
                     var depsArr = new JArray();
@@ -4302,6 +4813,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Parses a <c>.jsonc</c> profile file (or plain-text line fallback) into
+        /// <see cref="CurrentProfileName"/> and <see cref="ProfileMods"/>, filtering excluded mods.
+        /// </summary>
         public static bool LoadProfileFromFile(string path)
         {
             try
@@ -4347,6 +4862,7 @@ namespace SilksongMobileAPI
                                 string ver = mo.Value<string>("version") ?? "1.0.0";
                                 bool en = mo["enabled"] != null ? mo.Value<bool>("enabled") : true;
 
+                                // Derive author and package name from packageId when packageName was omitted
                                 if (string.IsNullOrEmpty(pkgName) && !string.IsNullOrEmpty(pkgId))
                                 {
                                     ParseAuthorAndPackage(pkgId, disp, out author, out pkgName);
@@ -4418,9 +4934,13 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Returns true if a profile entry fuzzy-matches an installed mod by normalized package or display name.
+        /// </summary>
         public static bool MatchesInstalledMod(IrisProfileModEntry pm, InstalledModItem im)
         {
             if (pm == null || im == null) return false;
+            // Normalize out spaces and underscores so folder naming variations still match
             string pName = (pm.PackageName ?? "").Replace(" ", "").Replace("_", "");
             string pDisp = (pm.DisplayName ?? "").Replace(" ", "").Replace("_", "");
             string iFold = (im.FolderName ?? "").Replace(" ", "").Replace("_", "");
@@ -4437,6 +4957,10 @@ namespace SilksongMobileAPI
             return false;
         }
 
+        /// <summary>
+        /// Diffs <see cref="ProfileMods"/> against non-core installed device mods, populating
+        /// missing/extra lists, formatted UI rows, and <paramref name="isSynced"/>.
+        /// </summary>
         public static void ComputeSyncState(
             out bool isSynced,
             out List<IrisProfileModEntry> missingFromDevice,
@@ -4473,6 +4997,7 @@ namespace SilksongMobileAPI
                 }
             }
 
+            // Collect installed mods not referenced by any profile entry
             foreach (var im in installed)
             {
                 if (!matchedInstalled.Contains(im))
@@ -4485,6 +5010,10 @@ namespace SilksongMobileAPI
             isSynced = (missingFromDevice.Count == 0 && extraOnDevice.Count == 0);
         }
 
+        /// <summary>
+        /// Saves the active profile, backs it up to Download, and invokes Android's native file picker
+        /// or BepInExLoader export helper via reflection to let the user share or save the file.
+        /// </summary>
         public static void ExportProfileWithFileManager(Action<string> onDone = null)
         {
             try
@@ -4524,6 +5053,7 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Secondary fallback: delegate export UI to BepInExLoader if available
                 var loaderType = AccessTools.TypeByName("BepInEx.BepInExLoader");
                 var exportSaveMi = loaderType?.GetMethod("ExportSaveData", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                 if (exportSaveMi != null)
@@ -4544,10 +5074,15 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Prompts the user via <c>NativeFilePicker.PickFile</c> (or reads <c>Download/iris_profile.jsonc</c>)
+        /// to import and overwrite the active profile configuration.
+        /// </summary>
         public static void ImportProfileWithFileManager(Action<string> onDone = null)
         {
             try
             {
+                // Open native Android File Manager via NativeFilePicker.ExportFile or BepInExLoader.ExportSaveData
                 var pickerType = AccessTools.TypeByName("NativeFilePicker");
                 if (pickerType != null)
                 {
@@ -4596,6 +5131,9 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Starts <see cref="CoDownloadMissingModsRoutine"/> if not already downloading missing mods.
+        /// </summary>
         public static void StartDownloadMissingMods(Action onCompleted = null)
         {
             if (IsDownloadingMissingMods) return;
@@ -4605,6 +5143,10 @@ namespace SilksongMobileAPI
             }
         }
 
+        /// <summary>
+        /// Coroutine that ensures the Thunderstore catalog is loaded, resolves each missing profile mod
+        /// (or constructs a direct Thunderstore download descriptor), installs them sequentially, and rescans.
+        /// </summary>
         private static IEnumerator CoDownloadMissingModsRoutine(Action onCompleted)
         {
             IsDownloadingMissingMods = true;
@@ -4619,6 +5161,7 @@ namespace SilksongMobileAPI
                 yield break;
             }
 
+            // Fetch full Thunderstore catalog if only fallback entries are currently populated
             if (mgr.OnlineCatalog.Count <= 10)
             {
                 yield return mgr.StartCoroutine(mgr.FetchThunderstoreCatalogRoutine());
@@ -4684,6 +5227,7 @@ namespace SilksongMobileAPI
                             finishedOne = true;
                         });
 
+                    // Wait for current package download/extraction + dependencies to complete before advancing
                     while (!finishedOne)
                         yield return null;
 
@@ -4699,6 +5243,10 @@ namespace SilksongMobileAPI
             onCompleted?.Invoke();
         }
 
+        /// <summary>
+        /// Renders the IMGUI Profile &amp; Sync tab inside the overlay mod menu, including profile renaming,
+        /// device sync/import/export actions, OTA update banner, 3-second hold-to-download button, and diff rows.
+        /// </summary>
         public static void DrawIMGUIProfileTab()
         {
             EnsureLoaded();
@@ -4730,6 +5278,7 @@ namespace SilksongMobileAPI
             }
             GUILayout.EndHorizontal();
 
+            // OTA remote update status bar with pulsing highlight when an update is ready
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal("box");
             GUILayout.Label($"<b>{IrisRemoteUpdater.GetStatusBannerText()}</b>");
@@ -4780,6 +5329,7 @@ namespace SilksongMobileAPI
                         ? $"HOLDING... {_imguiHoldTimer:0.0}s / 3.0s [{new string('█', Mathf.RoundToInt(ratio * 20)).PadRight(20, '░')}] ({Mathf.RoundToInt(ratio * 100f)}%)"
                         : $"HOLD FOR 3 SECONDS TO DOWNLOAD {missingFromDevice.Count} MISSING MOD(S) + DEPENDENCIES");
 
+                // Require a continuous 3s hold via RepeatButton, decaying progress on release
                 bool held = GUILayout.RepeatButton(holdLbl, GUILayout.Height(42f));
                 if (held && !IsDownloadingMissingMods)
                 {
@@ -4798,6 +5348,7 @@ namespace SilksongMobileAPI
             GUILayout.EndVertical();
 
             GUILayout.Space(8f);
+            // Render per-mod sync status cards
             foreach (var row in unifiedRows)
             {
                 GUILayout.BeginVertical("box");
