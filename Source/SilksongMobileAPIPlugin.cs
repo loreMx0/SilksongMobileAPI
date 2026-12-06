@@ -79,6 +79,7 @@ namespace SilksongMobileAPI
         public static ConfigEntry<bool> CfgPantheonLowMemoryCleanup { get; private set; }
         public static ConfigEntry<bool> CfgUnloadFinishedHkBosses { get; private set; }
         public static ConfigEntry<bool> CfgEnableThirdAcolyteBridge { get; private set; }
+        public static ConfigEntry<bool> CfgEnableMentorVespaBridge { get; private set; }
 
         private static readonly HashSet<int> _registeredCircularWindowIds = new HashSet<int>();
         private static readonly HashSet<int> _registeredGodhomeCircularWindowIds = new HashSet<int>();
@@ -652,6 +653,8 @@ namespace SilksongMobileAPI
                     "Unload finished HK1 boss scenes and AssetBundles (Unload(true)) + Resources.UnloadUnusedAssets() after the next boss finishes loading.");
                 CfgEnableThirdAcolyteBridge = Config.Bind("BossFixes", "EnableThirdAcolyteBridge", true,
                     "Enable Android loading-screen preloading (Song Reed Grand shelf + Borrow bundles) and O(1) cache bridge for Kiahah-ThirdAcolyte.");
+                CfgEnableMentorVespaBridge = Config.Bind("BossFixes", "EnableMentorVespaBridge", true,
+                    "Enable Android loading-screen preloading (Red Memory / BossKit Shelf objects + Borrow bundles) and O(1) cache bridge for Kiahah-Mentor_Vespa.");
                 CfgEnableRemoteUpdateCheck = Config.Bind("Updates", "EnableRemoteUpdateCheck", true,
                     "Check GitHub once at startup for a newer IRIS release and blink the Profile tab when an update is available.");
                 CfgRemoteManifestUrl = Config.Bind("Updates", "RemoteManifestUrl",
@@ -659,7 +662,7 @@ namespace SilksongMobileAPI
                     "Raw URL to 00_IRIS/plugin.json used to check for remote IRIS updates (IRIS.dll is fetched from the same folder).");
 
                 HarmonyBridge.SuppressVerboseCombatLogs = CfgEnableCombatSpamFilter.Value;
-                LogDiagnosticInfo($"[Config] Bound API configs: VerboseLogging={CfgEnableVerboseApiLogging.Value}, CombatSpamFilter={CfgEnableCombatSpamFilter.Value}, CircularBubble={CfgEnableCircularBubbleButton.Value}, PatchworkBubbleBridge={CfgEnablePatchworkBubbleBridge.Value}, JsonAotFix={CfgEnableJsonAotFix.Value}, CrashReporter={CfgEnableCrashReporter.Value}, PaleAutomatonParryFreeze={CfgPaleAutomatonParryFreeze.Value}, AllowGodhomeBenchRespawn={CfgAllowGodhomeBenchRespawn.Value}, PantheonBossSkip={CfgEnablePantheonBossSkip.Value}, FixPantheonEndSeq={CfgFixPantheonEndSequenceReturn.Value}, FixPantheonEntrance={CfgFixPantheonEntranceWhiteScreen.Value}, FixGrimmPhase1={CfgFixGrimmPhase1Stall.Value}, PantheonLowMem={CfgPantheonLowMemoryCleanup.Value}, UnloadFinishedHkBosses={CfgUnloadFinishedHkBosses.Value}, ThirdAcolyteBridge={CfgEnableThirdAcolyteBridge.Value}");
+                LogDiagnosticInfo($"[Config] Bound API configs: VerboseLogging={CfgEnableVerboseApiLogging.Value}, CombatSpamFilter={CfgEnableCombatSpamFilter.Value}, CircularBubble={CfgEnableCircularBubbleButton.Value}, PatchworkBubbleBridge={CfgEnablePatchworkBubbleBridge.Value}, JsonAotFix={CfgEnableJsonAotFix.Value}, CrashReporter={CfgEnableCrashReporter.Value}, PaleAutomatonParryFreeze={CfgPaleAutomatonParryFreeze.Value}, AllowGodhomeBenchRespawn={CfgAllowGodhomeBenchRespawn.Value}, PantheonBossSkip={CfgEnablePantheonBossSkip.Value}, FixPantheonEndSeq={CfgFixPantheonEndSequenceReturn.Value}, FixPantheonEntrance={CfgFixPantheonEntranceWhiteScreen.Value}, FixGrimmPhase1={CfgFixGrimmPhase1Stall.Value}, PantheonLowMem={CfgPantheonLowMemoryCleanup.Value}, UnloadFinishedHkBosses={CfgUnloadFinishedHkBosses.Value}, ThirdAcolyteBridge={CfgEnableThirdAcolyteBridge.Value}, MentorVespaBridge={CfgEnableMentorVespaBridge.Value}");
             }
             catch (Exception ex)
             {
@@ -2321,7 +2324,7 @@ namespace SilksongMobileAPI
             dImg.color = PondUiTheme.Coral;
             dImg.raycastTarget = false;
 
-            CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.58)", new Vector2(-100f, 392f), new Vector2(1100f, 44f), 24, PondUiTheme.Ink, TextAnchor.MiddleLeft);
+            CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.59)", new Vector2(-100f, 392f), new Vector2(1100f, 44f), 24, PondUiTheme.Ink, TextAnchor.MiddleLeft);
 
             CreateUGuiButton(_uGuiModConsolePanelGo.transform, "CloseBtn", "Close [X]", new Vector2(630f, 392f), new Vector2(150f, 44f), PondUiTheme.Coral, PondUiTheme.White, 18, () => SetShowModPanel(false));
 
@@ -4416,7 +4419,7 @@ namespace SilksongMobileAPI
             {
                 LogDiagnosticWarn($"[Profile] Startup profile init notice: {exProf.Message}");
             }
-            LogDiagnosticInfo($"IRIS v2.9.8.58 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
+            LogDiagnosticInfo($"IRIS v2.9.8.59 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
             AssetHelperBridge.SyncPaleAutomatonParryFreezeSetting();
             if (CfgEnableRemoteUpdateCheck?.Value ?? true)
             {
@@ -5157,7 +5160,7 @@ namespace SilksongMobileAPI
 
                 _panelRect.x = Mathf.Clamp(_panelRect.x, 16f, Mathf.Max(16f, vWidth - _panelRect.width - 16f));
                 _panelRect.y = Mathf.Clamp(_panelRect.y, 16f, Mathf.Max(16f, vHeight - _panelRect.height - 16f));
-                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.58)", _styleWindow);
+                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.59)", _styleWindow);
             }
             catch (System.Exception __apiEx_46) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L2463", __apiEx_46); }
             finally
@@ -6610,7 +6613,7 @@ namespace SilksongMobileAPI
             var topStrip = CreatePanel(rootRect, "TopLetterboxStrip", new Vector2(0f, 504f), new Vector2(1920f, 72f), colStripBg).rectTransform;
             CreatePanel(topStrip, "TopStripBorder", new Vector2(0f, -36f), new Vector2(1920f, 1.5f), colBorder);
 
-            // Left Pond Coral Dot + "IRIS v2.9.8.58"
+            // Left Pond Coral Dot + "IRIS v2.9.8.59"
             var topDot = CreatePanel(topStrip, "TopSquareDot", new Vector2(-896f, 0f), new Vector2(12f, 12f), colCoral);
             if (dotSprite != null) topDot.sprite = dotSprite;
             _topVersionTextComp = CreateLabel(
@@ -6618,7 +6621,7 @@ namespace SilksongMobileAPI
                 "TopVersionLabel",
                 new Vector2(-420f, 0f),
                 new Vector2(920f, 40f),
-                "IRIS v2.9.8.58",
+                "IRIS v2.9.8.59",
                 20,
                 FontStyle.Bold,
                 colPrimary,
@@ -6702,7 +6705,7 @@ namespace SilksongMobileAPI
                 "BottomStepBadgeText",
                 Vector2.zero,
                 new Vector2(176f, 32f),
-                "IRIS v2.9.8.58",
+                "IRIS v2.9.8.59",
                 15,
                 FontStyle.Bold,
                 colPrimary,
@@ -6807,7 +6810,7 @@ namespace SilksongMobileAPI
                 "DisclaimerFooterLeft",
                 new Vector2(-420f, -328f),
                 new Vector2(680f, 36f),
-                "IRIS v2.9.8.58  //  PC MOD COMPATIBILITY LAYER",
+                "IRIS v2.9.8.59  //  PC MOD COMPATIBILITY LAYER",
                 17,
                 FontStyle.Bold,
                 colMuted,
@@ -7017,7 +7020,7 @@ namespace SilksongMobileAPI
                 _showingDisclaimer = false;
                 _watchdogElapsed = 0f;
             }
-            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.58)...");
+            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.59)...");
             TrySetBackgroundLoadingPriority(ThreadPriority.High);
             yield return null;
 
@@ -7082,6 +7085,7 @@ namespace SilksongMobileAPI
             yield return SafeRunSubCoroutine("CoEnsureBonemasterShelfPreloaded", () => AssetHelperBridge.CoEnsureBonemasterShelfPreloaded(forcePreload: true));
             AdvanceRandomIrisMessage();
             yield return SafeRunSubCoroutine("CoEnsureThirdAcolyteShelfPreloaded", AssetHelperBridge.CoEnsureThirdAcolyteShelfPreloaded);
+            yield return SafeRunSubCoroutine("CoEnsureMentorVespaShelfPreloaded", AssetHelperBridge.CoEnsureMentorVespaShelfPreloaded);
             AdvanceRandomIrisMessage();
             yield return SafeRunSubCoroutine("CoPreloadRevoltWidowTemplate", AssetHelperBridge.CoPreloadRevoltWidowTemplate);
             AdvanceRandomIrisMessage();

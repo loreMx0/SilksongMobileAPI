@@ -5132,7 +5132,9 @@ namespace SilksongMobileAPI.CecilCore
                     //     - Hitches: neutralize Update (stops 50ms Hitch timer)
                     if (modName.IndexOf("Bonemaster", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         modName.IndexOf("ThirdAcolyte", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        modName.IndexOf("Vespa", StringComparison.OrdinalIgnoreCase) >= 0 ||
                         td.FullName.StartsWith("BossKit.", StringComparison.Ordinal) ||
+                        td.FullName.StartsWith("Vespa.", StringComparison.Ordinal) ||
                         td.FullName.StartsWith("Bonemaster.", StringComparison.Ordinal) ||
                         td.FullName.StartsWith("ThirdAcolyte.", StringComparison.Ordinal) ||
                         td.FullName.StartsWith("HkCore.", StringComparison.Ordinal) ||
@@ -6392,7 +6394,7 @@ namespace SilksongMobileAPI.CecilCore
                     }
 
                     // 15b-2. Bonemaster Android catalog bundle match: replace String.Equals(string, string) inside <Open>d__* with BonemasterBundleFileNameMatches
-                    if ((modName.IndexOf("Bonemaster", StringComparison.OrdinalIgnoreCase) >= 0 || modName.IndexOf("ThirdAcolyte", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                    if ((modName.IndexOf("Bonemaster", StringComparison.OrdinalIgnoreCase) >= 0 || modName.IndexOf("ThirdAcolyte", StringComparison.OrdinalIgnoreCase) >= 0 || modName.IndexOf("Vespa", StringComparison.OrdinalIgnoreCase) >= 0) &&
                         td.Name.StartsWith("<Open>", StringComparison.Ordinal) && md.Name == "MoveNext" && _assetHelperBridgeType != null)
                     {
                         var bmMatchMi = _assetHelperBridgeType.GetMethod("BonemasterBundleFileNameMatches", BindingFlags.Static | BindingFlags.Public);

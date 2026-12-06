@@ -2260,7 +2260,7 @@ namespace SilksongMobileAPI
                             IndexAssetBundlePaths(loaded);
                             if (string.Equals(loaded.name, bundle, StringComparison.OrdinalIgnoreCase))
                             {
-                                string[] borrowTypeNames = new[] { "BossKit.World.Borrow, Bonemaster", "ThirdAcolyte.World.Borrow, ThirdAcolyte" };
+                                string[] borrowTypeNames = new[] { "BossKit.World.Borrow, Bonemaster", "ThirdAcolyte.World.Borrow, ThirdAcolyte", "BossKit.World.Borrow, Vespa" };
                                 for (int bi = 0; bi < borrowTypeNames.Length; bi++)
                                 {
                                     var borrowType = Type.GetType(borrowTypeNames[bi], false);
@@ -4630,6 +4630,402 @@ namespace SilksongMobileAPI
             }
 
             SilksongMobileAPIPlugin.LogDiagnosticInfo($"[ThirdAcolyteBridge] Preloaded {resolvedWants}/{totalWants} ThirdAcolyte Borrow wants & {toOpenLocs.Count} Android bundle(s).");
+        }
+
+        /// <summary>Guards against concurrent executions of <see cref="CoEnsureMentorVespaShelfPreloaded"/>.</summary>
+        private static bool _mentorVespaShelfPreloading;
+
+        /// <summary>
+        /// Preloads all <c>BossKit.World.Shelf</c> wanted scene objects for Kiahah-Mentor_Vespa (<c>Vespa.dll</c>)
+        /// serially inside the loading screen (grouping by room so <c>Abyss_Cocoon</c>, <c>Clover_10</c>,
+        /// <c>Organ_01</c>, <c>Hang_07</c>, and <c>Dock_09</c> are each loaded at most once), holds room
+        /// dependency bundles open, repairs Android shaders on clones, unloads temporary extraction scenes,
+        /// and chains <see cref="CoOpenAndPreloadAllMentorVespaBorrowWants"/>.
+        /// </summary>
+        public static IEnumerator CoEnsureMentorVespaShelfPreloaded()
+        {
+            if (SilksongMobileAPIPlugin.CfgEnableMentorVespaBridge != null && !SilksongMobileAPIPlugin.CfgEnableMentorVespaBridge.Value)
+                yield break;
+            if (_mentorVespaShelfPreloading) yield break;
+            _mentorVespaShelfPreloading = true;
+
+            Assembly vespaAsm = null;
+            try
+            {
+                foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (a != null && string.Equals(a.GetName().Name, "Vespa", StringComparison.OrdinalIgnoreCase))
+                    {
+                        vespaAsm = a;
+                        break;
+                    }
+                }
+            }
+            catch { }
+            if (vespaAsm == null)
+            {
+                _mentorVespaShelfPreloading = false;
+                yield break;
+            }
+
+            try
+            {
+                var shelfType = vespaAsm.GetType("BossKit.World.Shelf", false);
+                if (shelfType != null)
+                {
+                    var wantsList = shelfType.GetField("wants", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as System.Collections.IList;
+                    var shelfField = shelfType.GetField("shelf", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                    var heldField = shelfType.GetField("held", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+
+                    // Group unresolved Shelf.Wanted items by their primary room so each scene is loaded only once.
+                    var roomBuckets = new Dictionary<string, List<object>>(StringComparer.OrdinalIgnoreCase);
+                    var roomOrder = new List<string>();
+                    if (wantsList != null)
+                    {
+                        for (int i = 0; i < wantsList.Count; i++)
+                        {
+                            var w = wantsList[i];
+                            if (w == null) continue;
+                            var wt = w.GetType();
+                            var gotObj = wt.GetField("Got", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(w) as GameObject;
+                            if (gotObj != null) continue;
+                            var rooms = wt.GetField("Rooms", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(w) as string[];
+                            if (rooms == null || rooms.Length == 0 || string.IsNullOrEmpty(rooms[0])) continue;
+                            string r = rooms[0];
+                            if (!roomBuckets.TryGetValue(r, out var list))
+                            {
+                                list = new List<object>();
+                                roomBuckets[r] = list;
+                                roomOrder.Add(r);
+                            }
+                            list.Add(w);
+                        }
+                    }
+
+                    if (roomOrder.Count > 0)
+                    {
+                        // Ensure inactive DontDestroyOnLoad "Vespa Shelf" container exists
+                        GameObject shelfGo = shelfField?.GetValue(null) as GameObject;
+                        if (shelfGo == null)
+                        {
+                            shelfGo = new GameObject("Vespa Shelf");
+                            shelfGo.SetActive(false);
+                            UnityEngine.Object.DontDestroyOnLoad(shelfGo);
+                            shelfField?.SetValue(null, shelfGo);
+                        }
+
+                        int clonedTotal = 0;
+                        for (int ri = 0; ri < roomOrder.Count; ri++)
+                        {
+                            string room = roomOrder[ri];
+                            string sceneKey = "Scenes/" + room;
+                            ModPreloaderScreen.StatusText = $"Preloading Mentor Vespa ({room})...";
+
+                            // Hold room dependency bundles open so cloned effects retain animations & audio
+                            AsyncOperationHandle<IList<IResourceLocation>> depFind = default;
+                            bool depFindOk = false;
+                            try
+                            {
+                                depFind = Addressables.LoadResourceLocationsAsync(sceneKey, null);
+                                depFindOk = depFind.IsValid();
+                            }
+                            catch { }
+                            if (depFindOk)
+                            {
+                                yield return depFind;
+                                IList<IResourceLocation> deps = null;
+                                if (depFind.Status == AsyncOperationStatus.Succeeded && depFind.Result != null && depFind.Result.Count > 0 && depFind.Result[0].HasDependencies)
+                                    deps = depFind.Result[0].Dependencies;
+
+                                if (deps != null)
+                                {
+                                    AsyncOperationHandle<IList<IAssetBundleResource>> depFiles = default;
+                                    bool depFilesOk = false;
+                                    try
+                                    {
+                                        depFiles = Addressables.ResourceManager.ProvideResources<IAssetBundleResource>(deps, null);
+                                        depFilesOk = depFiles.IsValid();
+                                    }
+                                    catch { }
+                                    if (depFilesOk)
+                                    {
+                                        yield return depFiles;
+                                        if (depFiles.Status == AsyncOperationStatus.Succeeded)
+                                        {
+                                            _pinnedBonemasterBundleHandles.Add(depFiles);
+                                            try
+                                            {
+                                                if (heldField?.GetValue(null) is HashSet<string> heldSet)
+                                                    heldSet.Add(room);
+                                            }
+                                            catch { }
+                                        }
+                                    }
+                                }
+                                try { if (depFind.IsValid()) Addressables.Release(depFind); } catch { }
+                            }
+
+                            // Load room additively, clone all wanted objects in this room onto Vespa Shelf, then unload
+                            SetAllRepackersExtracting(true, room);
+                            try
+                            {
+                                AsyncOperationHandle<SceneInstance> loadOp = default;
+                                bool loadStarted = false;
+                                try
+                                {
+                                    loadOp = Addressables.LoadSceneAsync(sceneKey, LoadSceneMode.Additive, true, 100);
+                                    loadStarted = loadOp.IsValid();
+                                }
+                                catch { }
+
+                                if (loadStarted)
+                                {
+                                    yield return loadOp;
+                                    if (loadOp.Status == AsyncOperationStatus.Succeeded)
+                                    {
+                                        Scene loadedScene = loadOp.Result.Scene;
+                                        if (loadedScene.IsValid() && loadedScene.isLoaded)
+                                        {
+                                            try
+                                            {
+                                                var roots = loadedScene.GetRootGameObjects();
+                                                var bucket = roomBuckets[room];
+                                                for (int wi = 0; wi < bucket.Count; wi++)
+                                                {
+                                                    var w = bucket[wi];
+                                                    var wt = w.GetType();
+                                                    string enemy = wt.GetField("Enemy", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(w) as string ?? "";
+                                                    bool byPath = wt.GetField("ByPath", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(w) is bool bp && bp;
+                                                    var gotFi = wt.GetField("Got", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                                                    if (string.IsNullOrEmpty(enemy) || gotFi == null) continue;
+
+                                                    GameObject foundGo = null;
+                                                    if (byPath)
+                                                    {
+                                                        int slash = enemy.IndexOf('/');
+                                                        string rootName = slash < 0 ? enemy : enemy.Substring(0, slash);
+                                                        for (int rIdx = 0; rIdx < roots.Length; rIdx++)
+                                                        {
+                                                            if (roots[rIdx] == null || roots[rIdx].name != rootName) continue;
+                                                            Transform tr = slash < 0 ? roots[rIdx].transform : roots[rIdx].transform.Find(enemy.Substring(slash + 1));
+                                                            if (tr != null)
+                                                            {
+                                                                foundGo = tr.gameObject;
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                    else
+                                                    {
+                                                        for (int rIdx = 0; rIdx < roots.Length && foundGo == null; rIdx++)
+                                                        {
+                                                            if (roots[rIdx] == null) continue;
+                                                            var hms = roots[rIdx].GetComponentsInChildren<HealthManager>(true);
+                                                            for (int hi = 0; hi < hms.Length; hi++)
+                                                            {
+                                                                if (hms[hi] != null && hms[hi].gameObject.name == enemy)
+                                                                {
+                                                                    foundGo = hms[hi].gameObject;
+                                                                    break;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    if (foundGo != null)
+                                                    {
+                                                        var clone = UnityEngine.Object.Instantiate(foundGo, shelfGo.transform);
+                                                        clone.name = byPath ? foundGo.name : enemy;
+                                                        FixCustomAssetShaders(clone);
+                                                        gotFi.SetValue(w, clone);
+                                                        clonedTotal++;
+                                                    }
+                                                    else
+                                                    {
+                                                        SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Object '{enemy}' not found in {sceneKey}.");
+                                                    }
+                                                }
+                                                for (int rIdx = 0; rIdx < roots.Length; rIdx++)
+                                                    if (roots[rIdx] != null) roots[rIdx].SetActive(false);
+                                            }
+                                            catch (Exception exClone)
+                                            {
+                                                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Shelf clone warning ({sceneKey}): {exClone.Message}");
+                                            }
+                                        }
+                                        yield return null;
+                                        AsyncOperationHandle<SceneInstance> unloadOp = default;
+                                        bool unloadStarted = false;
+                                        try
+                                        {
+                                            unloadOp = Addressables.UnloadSceneAsync(loadOp, true);
+                                            unloadStarted = unloadOp.IsValid();
+                                        }
+                                        catch { }
+                                        if (unloadStarted) yield return unloadOp;
+                                    }
+                                }
+                            }
+                            finally
+                            {
+                                SetAllRepackersExtracting(false, null);
+                            }
+                        }
+                        SilksongMobileAPIPlugin.LogDiagnosticInfo($"[MentorVespaBridge] Cloned {clonedTotal} Shelf object(s) across {roomOrder.Count} room(s) onto Vespa Shelf.");
+                    }
+                }
+
+                yield return CoOpenAndPreloadAllMentorVespaBorrowWants(vespaAsm);
+            }
+            finally
+            {
+                _mentorVespaShelfPreloading = false;
+            }
+        }
+
+        /// <summary>
+        /// Coroutine that locates and loads Android Addressables bundles for all <c>BossKit.World.Borrow.wants</c>
+        /// entries inside <c>Vespa.dll</c> (plus core Red Memory, Hive, and Hornet spriteatlas/effect bundles),
+        /// pins their handles, indexes asset paths, warms global caches, and resolves each borrow request.
+        /// </summary>
+        private static IEnumerator CoOpenAndPreloadAllMentorVespaBorrowWants(Assembly vespaAsm)
+        {
+            if (vespaAsm == null) yield break;
+            ModPreloaderScreen.StatusText = "Preloading Mentor Vespa Asset Bundles...";
+
+            var borrowType = vespaAsm.GetType("BossKit.World.Borrow", false);
+            if (borrowType == null) yield break;
+
+            var wantsList = borrowType.GetField("wants", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as System.Collections.IList;
+            var openedList = borrowType.GetField("opened", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as IList<UnityEngine.AssetBundle>;
+
+            var requestedBundles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "red_memory.spriteatlas",
+                "memory.spriteatlas",
+                "hornet.spriteatlas",
+                "organ.spriteatlas",
+                "tools.spriteatlas",
+                "sharedeffects_assets_all",
+                "globalpoolprefabs_assets_all",
+                "herosfxstatic_assets_all",
+                "sfxstatic_assets_shared",
+                "sfxstatic_assets_areamemoryareatutorial"
+            };
+
+            if (wantsList != null)
+            {
+                for (int i = 0; i < wantsList.Count; i++)
+                {
+                    var w = wantsList[i];
+                    if (w == null) continue;
+                    var wf = GetBorrowWantFields(w.GetType());
+                    string b = wf?.Bundle?.GetValue(w) as string;
+                    if (!string.IsNullOrEmpty(b)) requestedBundles.Add(b.TrimEnd('_'));
+                    if (wf?.Also?.GetValue(w) is string[] alsoArr)
+                    {
+                        for (int ai = 0; ai < alsoArr.Length; ai++)
+                            if (!string.IsNullOrEmpty(alsoArr[ai])) requestedBundles.Add(alsoArr[ai].TrimEnd('_'));
+                    }
+                }
+            }
+
+            var toOpenLocs = new List<IResourceLocation>();
+            try
+            {
+                foreach (var locator in Addressables.ResourceLocators)
+                {
+                    if (locator == null) continue;
+                    foreach (var keyObj in locator.Keys)
+                    {
+                        if (!(keyObj is string catalogKey)) continue;
+                        bool matched = false;
+                        foreach (var req in requestedBundles)
+                        {
+                            if (BonemasterCatalogKeyIndexOf(catalogKey, req, StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (!matched) continue;
+                        if (locator.Locate(catalogKey, typeof(IAssetBundleResource), out var locs) && locs != null)
+                        {
+                            for (int li = 0; li < locs.Count; li++)
+                                if (locs[li] != null && !toOpenLocs.Contains(locs[li])) toOpenLocs.Add(locs[li]);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (toOpenLocs.Count > 0)
+            {
+                AsyncOperationHandle<IList<IAssetBundleResource>> openOp = default;
+                bool openStarted = false;
+                try
+                {
+                    openOp = Addressables.ResourceManager.ProvideResources<IAssetBundleResource>(toOpenLocs, null);
+                    openStarted = openOp.IsValid();
+                }
+                catch { }
+                if (openStarted)
+                {
+                    yield return openOp;
+                    if (openOp.Status == AsyncOperationStatus.Succeeded && openOp.Result != null)
+                    {
+                        _pinnedBonemasterBundleHandles.Add(openOp);
+                        foreach (var res in openOp.Result)
+                        {
+                            try
+                            {
+                                var ab = res?.GetAssetBundle();
+                                if (ab != null && !ab.isStreamedSceneAssetBundle)
+                                {
+                                    IndexAssetBundlePaths(ab);
+                                    if (openedList != null && !openedList.Contains(ab))
+                                        openedList.Add(ab);
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+
+            PrewarmBonemasterGlobalCaches();
+
+            int resolvedWants = 0;
+            int totalWants = wantsList?.Count ?? 0;
+            if (wantsList != null)
+            {
+                for (int i = 0; i < wantsList.Count; i++)
+                {
+                    var w = wantsList[i];
+                    if (w == null) continue;
+                    var wf = GetBorrowWantFields(w.GetType());
+                    if (wf == null || wf.Got == null) continue;
+                    if (wf.Got.GetValue(w) as UnityEngine.Object != null)
+                    {
+                        resolvedWants++;
+                        continue;
+                    }
+                    try
+                    {
+                        wf.Tried?.SetValue(w, true);
+                        var found = BonemasterBorrowFindLoaded(w);
+                        if (found != null)
+                        {
+                            found.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+                            wf.Got.SetValue(w, found);
+                            resolvedWants++;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            SilksongMobileAPIPlugin.LogDiagnosticInfo($"[MentorVespaBridge] Preloaded {resolvedWants}/{totalWants} Mentor Vespa Borrow wants & {toOpenLocs.Count} Android bundle(s).");
         }
 
         /// <summary>
