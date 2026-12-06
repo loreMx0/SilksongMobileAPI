@@ -1,5 +1,7 @@
 # IRIS — Silksong Mobile Modding API
 
+I HAVE STOPPED WORKING ON IT.
+
 ## Build (Linux)
 Requires [.NET SDK 8.0+](https://dotnet.microsoft.com/) and mobile reference DLLs in `~/Projects/lib/`:
 ```bash
