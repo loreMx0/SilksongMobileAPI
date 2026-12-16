@@ -12,14 +12,25 @@ On-device compatibility layer for running PC BepInEx, Harmony, and MonoMod mods 
 
 ## Table of Contents
 
+- [AI Disclosure](#ai-disclosure)
+- [Note for Mod Authors](#note-for-mod-authors)
 - [Features](#features)
 - [Installation](#installation)
 - [Tested Mods](#tested-mods)
 - [Build](#build)
 - [Logs](#logs)
 - [Known Issues](#known-issues)
-- [AI Disclosure](#ai-disclosure)
 - [License](#license)
+
+## AI Disclosure
+
+- **AI tools used**: Gemini Neon in task mode.
+- **What AI helped with**: code, debugging, and README.
+- **What I did myself**: testing only.
+
+## Note for Mod Authors
+
+No code changes to original mods are being made. If you still don't want your mod to be associated with IRIS, kindly contact me.
 
 ## Features
 
@@ -81,12 +92,6 @@ adb pull /storage/emulated/0/Android/data/com.game.silksong/files/BepInEx/ModLog
 
 - P2 softlock at Mantis Lords.
 - Mantis Lords and Sisters of Battle not ending properly.
-
-## AI Disclosure
-
-- **AI tools used**: Gemini Neon in task mode.
-- **What AI helped with**: code, debugging, and README.
-- **What I did myself**: testing only.
 
 ## License
 
