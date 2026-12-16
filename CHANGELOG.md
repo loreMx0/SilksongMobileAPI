@@ -1,5 +1,38 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.62] - 2026-12-16
+
+### Changed
+- **Default Low-RAM HK1 Mode (`SilksongMobileAPIPlugin`)**: Set `BossFixes.HkLowRamMode` default to `true` so pre-load stale bundle unloading, unused asset purges, `mipmapLimit=2`, and 512px/256px HK1 texture caps are active out of the box.
+- **Documentation & Issue Tracking**: Updated `README.md` with AI Disclosure, Note for Mod Authors, refreshed flat dark motion-graphics hero GIF, updated `CHANGELOG.md`, and logged remaining known issues.
+
+## [v2.9.8.61] - 2026-12-16
+
+### Added & Fixed
+- **Low-RAM HK1 Memory Guard (`AssetHelperBridge`, `SilksongMobileAPIPlugin`)**:
+  - Added `BossFixes.HkLowRamMode` and `IsHkLowRamActive()` (also auto-detects `SystemInfo.systemMemorySize <= 4096`).
+  - Upgraded `TrimMemoryForHkTransition` to unload stale per-scene `HkCore.HkScenes.loaded` AssetBundles (`Unload(true)`) and run `Resources.UnloadUnusedAssets()` + GC *before* the next HK1 scene allocates, while never touching `common`, `shared`, `shader`, active, or incoming target bundles.
+  - Lowered HK1 texture downscale caps to `512px` (boss) and `256px` `RGBA4444` (arena/background) and `QualitySettings.globalTextureMipmapLimit = 2` when Low-RAM mode is active, restoring the original mipmap limit on exit to Silksong scenes.
+
+## [v2.9.8.60] - 2026-12-16
+
+### Added & Fixed
+- **Default Dark Mode & UI Contrast Fixes (`SilksongMobileAPIPlugin`, `InGameModMenu`)**:
+  - Added `UI.DarkMode` (`CfgDarkMode`, default `true`) with live `Theme: Dark` / `Theme: Light` toggle in the Mod Console header and instant `ApplyModConsoleTheme()`.
+  - Updated `PondUiTheme` across the Mod Console, `FastPreloaderUI`, and IMGUI fallback to flat neutral dark grays (`#0F1115` / `#16191F` / `#1F242D`, 1px `#2A2F3A` borders, `#F1F3F6` ink, `#E06D53` coral accent).
+  - Fixed hidden/low-contrast text in `CreateUGuiHoldDownloadButton`, `PondUiTheme.MapButtonColors` / `MapLabelColor`, `IrisUpdateBlinkBehavior`, and IMGUI status colors while leaving the native Silksong Mods menu untouched.
+
+## [v2.9.8.59] - 2026-12-06
+
+### Added & Fixed
+- **Mentor Vespa Support (`AssetHelperBridge`, `SilksongMobileAPIPlugin`)**: Added `BossFixes.EnableMentorVespaBridge` loading-screen preloader for `Kiahah-Mentor_Vespa-1.0.1` (`BossKit.World.Shelf` + `Borrow` bundles).
+- **Portable Project Paths**: Updated `SilksongMobileAPI.csproj` and `CecilCore/SilksongMobileAPI.CecilCore.csproj` to use relative `../lib/` and `.tmp_build/` paths.
+
+## [v2.9.8.58] - 2026-11-25
+
+### Added & Fixed
+- **Direct File Picker & Config Exposure (`SilksongMobileAPIPlugin`, `InGameModMenu`)**: Wired `IMPORT MOD`, `IMPORT SAVE`, and `BACKUP SAVE` directly to `NativeFilePicker`, exposed IRIS configs in the Mod Configs tab, and added two-way Pale Automaton parry freeze sync.
+
 ## [v2.9.8.32] - 2026-11-23
 
 ### Added & Fixed

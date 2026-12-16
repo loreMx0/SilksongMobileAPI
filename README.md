@@ -2,7 +2,7 @@
 
 On-device compatibility layer for running PC BepInEx, Harmony, and MonoMod mods on *Hollow Knight: Silksong* for Android (`com.game.silksong`).
 
-[![Version](https://img.shields.io/badge/IRIS-v2.9.8.61-3b3f46?style=flat-square)](00_IRIS/plugin.json)
+[![Version](https://img.shields.io/badge/IRIS-v2.9.8.62-3b3f46?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Android-ARM64-3b3f46?style=flat-square)](#installation)
 [![License](https://img.shields.io/badge/License-MIT-3b3f46?style=flat-square)](LICENSE)
 
@@ -92,6 +92,10 @@ adb pull /storage/emulated/0/Android/data/com.game.silksong/files/BepInEx/ModLog
 
 - P2 softlock at Mantis Lords.
 - Mantis Lords and Sisters of Battle not ending properly.
+- Nightmare King Grimm (`GG_Grimm_Nightmare`) intro eyes not opening.
+- `HkCore` / `HkBossLoader` out-of-memory crashes on low-RAM Android devices (mitigated by `BossFixes.HkLowRamMode`, enabled by default; off-device ASTC/ETC2 bundle compression recommended for 3–4 GB phones).
+
+See [CHANGELOG.md](CHANGELOG.md) for release history and [Issues](https://github.com/loreMx0/SilksongMobileAPI/issues) to track or report bugs.
 
 ## License
 
