@@ -58,7 +58,7 @@ No code changes to original mods are being made. If you still don't want your mo
 
 ## Tested Mods
 
-- **Bosses & Expansions**: Godhome (`HkCore` + `HkBossLoader`), *Third Acolyte*, *Bonemaster*, *Lost & Chained*, *Pale Automaton*, *Rebellious Second Sentinel*, *Aeternal Everwatcher*, *Cousins of Void*, *Final Judge*, *Boss Rush*, *Mentor Vespa*.
+- **Bosses & Expansions**: Godhome (`HkCore` + `HkBossLoader`), *Third Acolyte*, *Bonemaster*, *Lost & Chained*, *Pale Automaton*, *Rebellious Second Sentinel*, *Aeternal Everwatcher*,*Final Judge*, *Boss Rush*, *Mentor Vespa*.
 - **Mechanics & QoL**: *Needleforge*, *Benchwarp*, *MapWarp*, *Crest Wheel*, *Rebalanced Crests*, *Architect Pogo QoL*, *CustomTranslation*, *SilkGoddess*, *Tribe Tower Performance*.
 
 ## Build
