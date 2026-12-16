@@ -1,24 +1,93 @@
 # IRIS — Silksong Mobile Modding API
 
-I HAVE STOPPED WORKING ON IT.
+On-device compatibility layer for running PC BepInEx, Harmony, and MonoMod mods on *Hollow Knight: Silksong* for Android (`com.game.silksong`).
 
-## Build (Linux)
-Requires [.NET SDK 8.0+](https://dotnet.microsoft.com/) and mobile reference DLLs in `~/Projects/lib/`:
+[![Version](https://img.shields.io/badge/IRIS-v2.9.8.60-3b3f46?style=flat-square)](00_IRIS/plugin.json)
+[![Platform](https://img.shields.io/badge/Android-ARM64-3b3f46?style=flat-square)](#installation)
+[![License](https://img.shields.io/badge/License-MIT-3b3f46?style=flat-square)](LICENSE)
+
+<p align="center">
+  <img src="docs/media/01_hero.gif" alt="IRIS — Silksong Mobile Modding API" width="100%" />
+</p>
+
+## Table of Contents
+
+- [Features](#features)
+- [Installation](#installation)
+- [Tested Mods](#tested-mods)
+- [Build](#build)
+- [Logs](#logs)
+- [Known Issues](#known-issues)
+- [AI Disclosure](#ai-disclosure)
+- [License](#license)
+
+## Features
+
+- **Runtime Bytecode Rewriter (`CecilCore`)**: Rewrites PC mod DLLs on-device (BCL redirects, overload and struct field bridges, IL2CPP guards) with disk caching (`.cecil_cache_v29852`) and automatic pruning of older cache folders.
+- **AOT-Safe Harmony & MonoMod Bridge**: Routes desktop Harmony and MonoMod patches through precompiled, JIT-free HybridCLR hook slots (`PrecompiledHookPool`, `RuntimeHybridCLRAdapterBuilder`) and native detours.
+- **Compatibility, Asset & Boss Bridges**: Bridges missing .NET Standard 2.1 and Unity 6 APIs, repairs PC shaders, supports `AssetHelper`, `FsmUtil`, `BossKit`, and `I18N`, unloads finished HK boss scenes/bundles to reduce Android OOM crashes, and provides toggleable boss/arena fixes.
+- **Touch-First In-Game Console & Native Mod Menu**: Flat dark-mode-by-default Mod Console (with live Dark/Light toggle), collapsible mod config sections, `0–9` and `A–Z` touch keybind tabs, in-game mod/save import and backup, and native Silksong `Install / Manage / Uninstall Mods` screens.
+- **In-Game OTA Updater**: Checks `00_IRIS/plugin.json` on startup, alerts when a newer release is available, downloads `00_IRIS/IRIS.dll` with PE (`MZ`) header validation, and keeps a `.bak` copy for rollback.
+
+## Installation
+
+### Prerequisites
+
+- *Hollow Knight: Silksong* for Android (`com.game.silksong`) with Mobile BepInEx installed.
+
+### Steps
+
+1. Copy the `00_IRIS` folder (`IRIS.dll` and `plugin.json`) to:
+   ```text
+   /storage/emulated/0/Android/data/com.game.silksong/files/BepInEx/plugins/00_IRIS/
+   ```
+2. Place PC BepInEx mod folders or DLLs under `BepInEx/plugins/` (or import `.zip` archives in-game through the Mod Console).
+3. Launch the game. IRIS scans, rewrites, and caches compatible PC mod assemblies on startup.
+4. **Updating**: Once installed, IRIS checks `00_IRIS/plugin.json` automatically on startup. Apply updates from the **Profile** tab in the Mod Console and restart the game.
+
+## Tested Mods
+
+- **Bosses & Expansions**: Godhome (`HkCore` + `HkBossLoader`), *Third Acolyte*, *Bonemaster*, *Lost & Chained*, *Pale Automaton*, *Rebellious Second Sentinel*, *Aeternal Everwatcher*, *Cousins of Void*, *Final Judge*, *Boss Rush*, *Mentor Vespa*.
+- **Mechanics & QoL**: *Needleforge*, *Benchwarp*, *MapWarp*, *Crest Wheel*, *Rebalanced Crests*, *Architect Pogo QoL*, *CustomTranslation*, *SilkGoddess*, *Tribe Tower Performance*.
+
+## Build
+
+### Prerequisites
+
+- [.NET SDK 8.0+](https://dotnet.microsoft.com/) (projects target `netstandard2.1`)
+- Mobile Silksong reference DLLs in `../lib/` relative to the repository root (including `Mono.Cecil.dll` for `CecilCore`)
+
+### Commands (Linux)
+
 ```bash
-bash ~/Projects/build_silksong_mobile_api.bash
+dotnet build CecilCore/SilksongMobileAPI.CecilCore.csproj -c Release
+dotnet build SilksongMobileAPI.csproj -c Release
 ```
-Outputs to `~/Projects/SilksongMobileAPI/00_IRIS/`.
+
+The main build outputs `IRIS.dll` to `.tmp_build/Main/IRIS.dll`. Copy it into `00_IRIS/IRIS.dll` when packaging a release.
+
+> Note: Earlier instructions referenced an external script at `~/Projects/build_silksong_mobile_api.bash`, which is not part of this repository.
 
 ## Logs
+
+Pull BepInEx logs from a connected Android device with `adb`:
+
 ```bash
 adb pull /storage/emulated/0/Android/data/com.game.silksong/files/BepInEx/LogOutput.log .
 adb pull /storage/emulated/0/Android/data/com.game.silksong/files/BepInEx/ModLog.log .
 ```
 
-## Pending API Bugs
-- [ ] P2 softlock at Mantis Lords
-- [ ] Mantis Lords & Sisters of Battle not ending properly
-- [x] Pantheon boss skip button (`BossFixes.EnablePantheonBossSkip`)
+## Known Issues
+
+- P2 softlock at Mantis Lords.
+- Mantis Lords and Sisters of Battle not ending properly.
+
+## AI Disclosure
+
+- **AI tools used**: Gemini Neon in task mode.
+- **What AI helped with**: code, debugging, and README.
+- **What I did myself**: testing only.
 
 ## License
-MIT — original compatibility bridge & UI code only (no game binaries or third-party mod assets).
+
+MIT — original compatibility bridge and UI code only (no game binaries or third-party mod assets). See [LICENSE](LICENSE).
