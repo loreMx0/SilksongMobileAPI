@@ -14777,6 +14777,9 @@ namespace SilksongMobileAPI
                 }
 
                 var queuedTex = new HashSet<Texture2D>();
+                bool lowRam = IsHkLowRamActive();
+                int maxBossDim = lowRam ? 512 : HkMaxBossTextureDim;
+                int maxArenaDim = lowRam ? 256 : HkMaxArenaTextureDim;
                 foreach (var mat in mats)
                 {
                     if (mat == null || !mat.HasProperty("_MainTex")) continue;
@@ -14785,7 +14788,7 @@ namespace SilksongMobileAPI
                     if (_downscaledHkTexIds.Contains(tid) || IsHardwareAndroidCompressedFormat(t2d.format)) continue;
 
                     bool isBossTex = bossTexIds.Contains(tid);
-                    int capDim = isBossTex ? HkMaxBossTextureDim : HkMaxArenaTextureDim;
+                    int capDim = isBossTex ? maxBossDim : maxArenaDim;
                     bool use16Bit = !isBossTex;
                     bool needsResize = t2d.width > capDim || t2d.height > capDim;
                     bool needs16Bit = use16Bit && t2d.format != TextureFormat.RGBA4444 && ((long)t2d.width * t2d.height >= 256L * 256L);
@@ -15530,10 +15533,11 @@ namespace SilksongMobileAPI
                     bool nextIsHk = IsHkCoreSceneKey(next.name, out _);
                     if (nextIsHk)
                     {
+                        int targetMip = IsHkLowRamActive() ? 2 : 1;
                         if (_savedMipmapLimit < 0)
                             _savedMipmapLimit = QualitySettings.globalTextureMipmapLimit;
-                        if (QualitySettings.globalTextureMipmapLimit < 1)
-                            QualitySettings.globalTextureMipmapLimit = 1;
+                        if (QualitySettings.globalTextureMipmapLimit < targetMip)
+                            QualitySettings.globalTextureMipmapLimit = targetMip;
                     }
                     else if (_savedMipmapLimit >= 0)
                     {
@@ -15655,17 +15659,86 @@ namespace SilksongMobileAPI
             }
         }
 
-        /// <summary>Triggers controlled asset/GC cleanup before heavy HK1 scene transitions.</summary>
+        /// <summary>Returns true when HK1 low-RAM mode is enabled by config or auto-detected on <= 4 GB RAM devices.</summary>
+        internal static bool IsHkLowRamActive()
+        {
+            if (SilksongMobileAPIPlugin.CfgHkLowRamMode != null && SilksongMobileAPIPlugin.CfgHkLowRamMode.Value)
+                return true;
+            try
+            {
+                int sysMem = SystemInfo.systemMemorySize;
+                return sysMem > 0 && sysMem <= 4096;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Triggers controlled asset/bundle/GC cleanup before heavy HK1 scene transitions.</summary>
         public static void TrimMemoryForHkTransition(string targetScene)
         {
             try
             {
                 EnsureHkMemoryGuardInstalled();
+                bool lowRam = IsHkLowRamActive();
+                int targetMip = lowRam ? 2 : 1;
                 if (_savedMipmapLimit < 0)
                     _savedMipmapLimit = QualitySettings.globalTextureMipmapLimit;
-                if (QualitySettings.globalTextureMipmapLimit < 1)
-                    QualitySettings.globalTextureMipmapLimit = 1;
-                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreMemGuard] Prepared mipmapLimit=1 before '{targetScene}' (managedMB={GC.GetTotalMemory(false) / (1024 * 1024)}).");
+                if (QualitySettings.globalTextureMipmapLimit < targetMip)
+                    QualitySettings.globalTextureMipmapLimit = targetMip;
+
+                // Safely unload stale per-scene HK1 AssetBundles (never touching common/shared/shaders, current active scene, or incoming targetScene)
+                int preUnloadedBundles = 0;
+                try
+                {
+                    if (SilksongMobileAPIPlugin.CfgUnloadFinishedHkBosses == null || SilksongMobileAPIPlugin.CfgUnloadFinishedHkBosses.Value)
+                    {
+                        var loadedMap = GetHkScenesLoadedBundleMap();
+                        if (loadedMap != null && loadedMap.Count > 0)
+                        {
+                            string curScene = SceneManager.GetActiveScene().name ?? "";
+                            var staleKeys = new List<string>();
+                            foreach (var kv in loadedMap)
+                            {
+                                string key = kv.Key;
+                                if (string.IsNullOrEmpty(key)) continue;
+                                if (string.Equals(key, curScene, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (!string.IsNullOrEmpty(targetScene) && string.Equals(key, targetScene, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (key.IndexOf("common", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    key.IndexOf("shared", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                    key.IndexOf("shader", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    continue;
+                                staleKeys.Add(key);
+                            }
+                            for (int i = 0; i < staleKeys.Count; i++)
+                            {
+                                string k = staleKeys[i];
+                                if (loadedMap.TryGetValue(k, out AssetBundle bundle))
+                                {
+                                    loadedMap.Remove(k);
+                                    if (bundle != null) { try { bundle.Unload(true); } catch { } }
+                                    preUnloadedBundles++;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+
+                // Queue unused asset sweep + GC before the incoming HK1 bundle allocates
+                try
+                {
+                    if (lowRam || preUnloadedBundles > 0 || (SilksongMobileAPIPlugin.CfgPantheonLowMemoryCleanup == null || SilksongMobileAPIPlugin.CfgPantheonLowMemoryCleanup.Value))
+                    {
+                        Resources.UnloadUnusedAssets();
+                        if (lowRam) GC.Collect();
+                        else GC.Collect(0, GCCollectionMode.Optimized);
+                    }
+                }
+                catch { }
+
+                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreMemGuard] Prepared mipmapLimit={targetMip} (lowRam={lowRam}, preUnloadedBundles={preUnloadedBundles}) before '{targetScene}' (managedMB={GC.GetTotalMemory(false) / (1024 * 1024)}).");
             }
             catch { }
         }

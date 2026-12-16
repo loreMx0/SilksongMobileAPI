@@ -3865,7 +3865,7 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.60";
+        public const string CurrentVersionText = "2.9.8.61";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
         /// <summary>True while an asynchronous manifest version check is in flight.</summary>
