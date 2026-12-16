@@ -3649,7 +3649,14 @@ namespace SilksongMobileAPI
         /// <summary>Triggers <see cref="NativeModMenu.Inject"/> once <see cref="UIManager"/> initializes.</summary>
         private static void Postfix(UIManager __instance)
         {
-            NativeModMenu.Inject(__instance);
+            try
+            {
+                NativeModMenu.Inject(__instance);
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "UIManagerStartNativeMenuPatch.Postfix", ex);
+            }
         }
     }
 
@@ -3663,10 +3670,17 @@ namespace SilksongMobileAPI
         /// <summary>Intercepts back navigation for active custom mod screens and skips vanilla handling.</summary>
         private static bool Prefix(UIManager __instance, ref bool __result)
         {
-            if (NativeModMenu.CurrentCustomScreen != null && NativeModMenu.CurrentCustomScreen.gameObject.activeInHierarchy)
+            try
             {
-                __result = NativeModMenu.HandleGoBack(__instance);
-                return false;
+                if (NativeModMenu.CurrentCustomScreen != null && NativeModMenu.CurrentCustomScreen.gameObject.activeInHierarchy)
+                {
+                    __result = NativeModMenu.HandleGoBack(__instance);
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "UIManagerNativeGoBackPatch.Prefix", ex);
             }
             return true;
         }
@@ -3824,15 +3838,23 @@ namespace SilksongMobileAPI
                 _wasBlinking = true;
                 float t = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * 5.5f);
                 _img.color = Color.Lerp(_blinkB, _blinkA, t);
-                if (_txt != null && !string.IsNullOrEmpty(_alertText) && _txt.text != _alertText)
-                    _txt.text = _alertText;
+                if (_txt != null)
+                {
+                    if (!string.IsNullOrEmpty(_alertText) && _txt.text != _alertText)
+                        _txt.text = _alertText;
+                    _txt.color = Color.white;
+                }
             }
             else if (_wasBlinking)
             {
                 _wasBlinking = false;
                 if (_img.color != _normalCol) _img.color = _normalCol;
-                if (_txt != null && !string.IsNullOrEmpty(_normalText) && _txt.text != _normalText)
-                    _txt.text = _normalText;
+                if (_txt != null)
+                {
+                    if (!string.IsNullOrEmpty(_normalText) && _txt.text != _normalText)
+                        _txt.text = _normalText;
+                    _txt.color = SilksongMobileAPIPlugin.PondUiTheme.Ink;
+                }
             }
         }
     }
@@ -3843,7 +3865,7 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.59";
+        public const string CurrentVersionText = "2.9.8.60";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
         /// <summary>True while an asynchronous manifest version check is in flight.</summary>

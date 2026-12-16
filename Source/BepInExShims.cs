@@ -201,6 +201,7 @@ namespace BepInEx
         private static readonly Dictionary<KeyCode, int> _pulseUpFrames = new Dictionary<KeyCode, int>();
         private static readonly Dictionary<KeyCode, float> _pulseHoldUntil = new Dictionary<KeyCode, float>();
         private static readonly List<KeyValuePair<KeyCode, float>> _delayedPulses = new List<KeyValuePair<KeyCode, float>>();
+        private static readonly List<KeyCode> _frameScratchKeys = new List<KeyCode>(16);
         private static readonly object _sync = new object();
         private static int _lastFrameUpdated = -1;
         // Reentrancy guard preventing recursive loops when UnityEngine.Input calls redirect into MobileVirtualInput.
@@ -407,9 +408,11 @@ namespace BepInEx
                 // Step down-frame counters so GetKeyDown remains true for the configured frame count.
                 if (_pulseDownFrames.Count > 0)
                 {
-                    var keys = new List<KeyCode>(_pulseDownFrames.Keys);
-                    foreach (var k in keys)
+                    _frameScratchKeys.Clear();
+                    foreach (var k in _pulseDownFrames.Keys) _frameScratchKeys.Add(k);
+                    for (int i = 0; i < _frameScratchKeys.Count; i++)
                     {
+                        var k = _frameScratchKeys[i];
                         int rem = _pulseDownFrames[k];
                         if (rem > 0)
                         {
@@ -430,9 +433,11 @@ namespace BepInEx
                 // Expire timed key holds unless overridden by an active manual hold latch.
                 if (_pulseHoldUntil.Count > 0)
                 {
-                    var keys = new List<KeyCode>(_pulseHoldUntil.Keys);
-                    foreach (var k in keys)
+                    _frameScratchKeys.Clear();
+                    foreach (var k in _pulseHoldUntil.Keys) _frameScratchKeys.Add(k);
+                    for (int i = 0; i < _frameScratchKeys.Count; i++)
                     {
+                        var k = _frameScratchKeys[i];
                         if (now < _pulseHoldUntil[k])
                         {
                             _heldKeys.Add(k);
@@ -453,9 +458,11 @@ namespace BepInEx
                 // Step up-frame counters so GetKeyUp remains true for one full frame cycle.
                 if (_pulseUpFrames.Count > 0)
                 {
-                    var keys = new List<KeyCode>(_pulseUpFrames.Keys);
-                    foreach (var k in keys)
+                    _frameScratchKeys.Clear();
+                    foreach (var k in _pulseUpFrames.Keys) _frameScratchKeys.Add(k);
+                    for (int i = 0; i < _frameScratchKeys.Count; i++)
                     {
+                        var k = _frameScratchKeys[i];
                         int rem = _pulseUpFrames[k];
                         if (rem > 0)
                         {
@@ -8874,7 +8881,7 @@ namespace System.IO.Enumeration
                     {
                         bool isDir = System.IO.Directory.Exists(p);
                         long len = 0;
-                        DateTimeOffset wt = DateTimeOffset.UtcNow;
+                        DateTimeOffset wt = new DateTimeOffset(DateTime.UtcNow);
                         try
                         {
                             // Populate file length and UTC timestamp individually so permission/stat errors on one entry don't abort enumeration.

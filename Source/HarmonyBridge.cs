@@ -1647,15 +1647,22 @@ namespace SilksongMobileAPI
         /// <summary>Postfix on <see cref="HeroController.HasNeedolin"/> enforcing Needolin availability when unlocked and not bare-inventory.</summary>
         public static void HeroController_HasNeedolin_Postfix(HeroController __instance, ref bool __result)
         {
-            if (!__result && __instance != null)
+            try
             {
-                EnsureHeroConfigCanPlayNeedolin(__instance);
-                if (PlayerData.HasInstance && PlayerData.instance != null && PlayerData.instance.hasNeedolin)
+                if (!__result && __instance != null)
                 {
-                    var cfg = __instance.Config;
-                    if (cfg == null || !cfg.ForceBareInventory)
-                        __result = true;
+                    EnsureHeroConfigCanPlayNeedolin(__instance);
+                    if (PlayerData.HasInstance && PlayerData.instance != null && PlayerData.instance.hasNeedolin)
+                    {
+                        var cfg = __instance.Config;
+                        if (cfg == null || !cfg.ForceBareInventory)
+                            __result = true;
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "HeroController_HasNeedolin_Postfix", ex);
             }
         }
 
@@ -1665,32 +1672,39 @@ namespace SilksongMobileAPI
         /// </summary>
         public static void HeroController_CanPlayNeedolin_Postfix(HeroController __instance, ref bool __result)
         {
-            if (!__result && __instance != null)
+            try
             {
-                var cfg = __instance.Config;
-                if (cfg != null && !cfg.ForceBareInventory && !cfg.CanPlayNeedolin)
+                if (!__result && __instance != null)
                 {
-                    EnsureHeroConfigCanPlayNeedolin(__instance);
-                }
-                if (PlayerData.HasInstance && PlayerData.instance != null && PlayerData.instance.hasNeedolin && !PlayerData.instance.isInventoryOpen)
-                {
-                    if ((cfg == null || !cfg.ForceBareInventory) &&
-                        !__instance.hardLanded &&
-                        (__instance.gm == null || !__instance.gm.isPaused) &&
-                        __instance.hero_state != GlobalEnums.ActorStates.no_input &&
-                        __instance.cState != null &&
-                        !__instance.cState.dashing &&
-                        !__instance.cState.attacking &&
-                        ((!__instance.controlReqlinquished && __instance.cState.onGround) || PlayerData.instance.atBench) &&
-                        !__instance.cState.hazardDeath &&
-                        !__instance.cState.hazardRespawning &&
-                        !__instance.cState.recoilFrozen &&
-                        !__instance.cState.recoiling &&
-                        !__instance.cState.transitioning)
+                    var cfg = __instance.Config;
+                    if (cfg != null && !cfg.ForceBareInventory && !cfg.CanPlayNeedolin)
                     {
-                        __result = true;
+                        EnsureHeroConfigCanPlayNeedolin(__instance);
+                    }
+                    if (PlayerData.HasInstance && PlayerData.instance != null && PlayerData.instance.hasNeedolin && !PlayerData.instance.isInventoryOpen)
+                    {
+                        if ((cfg == null || !cfg.ForceBareInventory) &&
+                            !__instance.hardLanded &&
+                            (__instance.gm == null || !__instance.gm.isPaused) &&
+                            __instance.hero_state != GlobalEnums.ActorStates.no_input &&
+                            __instance.cState != null &&
+                            !__instance.cState.dashing &&
+                            !__instance.cState.attacking &&
+                            ((!__instance.controlReqlinquished && __instance.cState.onGround) || PlayerData.instance.atBench) &&
+                            !__instance.cState.hazardDeath &&
+                            !__instance.cState.hazardRespawning &&
+                            !__instance.cState.recoilFrozen &&
+                            !__instance.cState.recoiling &&
+                            !__instance.cState.transitioning)
+                        {
+                            __result = true;
+                        }
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "HeroController_CanPlayNeedolin_Postfix", ex);
             }
         }
 
@@ -3218,15 +3232,22 @@ namespace SilksongMobileAPI
         /// <summary>Postfix on <c>LocalisedString.ToString</c> resolving any unlocalized mod tokens in the returned string.</summary>
         public static void LocalisedString_ToString_Postfix(ref string __result)
         {
-            if (!string.IsNullOrEmpty(__result) &&
-                (__result.IndexOf("!!", StringComparison.Ordinal) >= 0 ||
-                 __result.StartsWith("!_", StringComparison.Ordinal) ||
-                 __result.StartsWith("#!#", StringComparison.Ordinal) ||
-                 __result.IndexOf("UI.", StringComparison.Ordinal) >= 0 ||
-                 __result.IndexOf("Fishes.", StringComparison.Ordinal) >= 0 ||
-                 __result.IndexOf("Hungry Craw.", StringComparison.Ordinal) >= 0))
+            try
             {
-                __result = ResolvePlaceholderText(__result);
+                if (!string.IsNullOrEmpty(__result) &&
+                    (__result.IndexOf("!!", StringComparison.Ordinal) >= 0 ||
+                     __result.StartsWith("!_", StringComparison.Ordinal) ||
+                     __result.StartsWith("#!#", StringComparison.Ordinal) ||
+                     __result.IndexOf("UI.", StringComparison.Ordinal) >= 0 ||
+                     __result.IndexOf("Fishes.", StringComparison.Ordinal) >= 0 ||
+                     __result.IndexOf("Hungry Craw.", StringComparison.Ordinal) >= 0))
+                {
+                    __result = ResolvePlaceholderText(__result);
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "LocalisedString_ToString_Postfix", ex);
             }
         }
 
@@ -4744,50 +4765,71 @@ namespace SilksongMobileAPI
         /// </summary>
         public static void Language_Get_2_Postfix(string key, string sheetTitle, ref string __result)
         {
-            if (string.IsNullOrEmpty(key)) return;
-            if (!string.IsNullOrEmpty(sheetTitle) &&
-                _i18nOverridesBySheet.TryGetValue(sheetTitle, out var dict) &&
-                dict.TryGetValue(key, out var val))
+            try
             {
-                __result = val;
-                return;
+                if (string.IsNullOrEmpty(key)) return;
+                if (!string.IsNullOrEmpty(sheetTitle) &&
+                    _i18nOverridesBySheet.TryGetValue(sheetTitle, out var dict) &&
+                    dict.TryGetValue(key, out var val))
+                {
+                    __result = val;
+                    return;
+                }
+                if (_i18nFlatKeys.TryGetValue(key, out var flatVal))
+                {
+                    __result = flatVal;
+                    return;
+                }
+                if (!string.IsNullOrEmpty(__result) && (__result.StartsWith("!_") || __result.StartsWith("!!")))
+                {
+                    string stripped = __result.TrimStart('!', '_');
+                    if (_i18nFlatKeys.TryGetValue(stripped, out var sVal))
+                        __result = sVal;
+                }
             }
-            if (_i18nFlatKeys.TryGetValue(key, out var flatVal))
+            catch (Exception ex)
             {
-                __result = flatVal;
-                return;
-            }
-            if (!string.IsNullOrEmpty(__result) && (__result.StartsWith("!_") || __result.StartsWith("!!")))
-            {
-                string stripped = __result.TrimStart('!', '_');
-                if (_i18nFlatKeys.TryGetValue(stripped, out var sVal))
-                    __result = sVal;
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "Language_Get_2_Postfix", ex);
             }
         }
 
         /// <summary>Postfix for 1-argument <c>Language.Get(key)</c> resolving keys from <see cref="_i18nFlatKeys"/>.</summary>
         public static void Language_Get_1_Postfix(string key, ref string __result)
         {
-            if (string.IsNullOrEmpty(key)) return;
-            if (_i18nFlatKeys.TryGetValue(key, out var flatVal))
+            try
             {
-                __result = flatVal;
+                if (string.IsNullOrEmpty(key)) return;
+                if (_i18nFlatKeys.TryGetValue(key, out var flatVal))
+                {
+                    __result = flatVal;
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "Language_Get_1_Postfix", ex);
             }
         }
 
         /// <summary>Postfix for <c>Language.Has(key, sheetTitle)</c> returning <c>true</c> for registered mod localization keys.</summary>
         public static void Language_Has_2_Postfix(string key, string sheetTitle, ref bool __result)
         {
-            if (__result || string.IsNullOrEmpty(key)) return;
-            if (!string.IsNullOrEmpty(sheetTitle) &&
-                _i18nOverridesBySheet.TryGetValue(sheetTitle, out var dict) &&
-                dict.ContainsKey(key))
+            try
             {
-                __result = true;
-                return;
+                if (__result || string.IsNullOrEmpty(key)) return;
+                if (!string.IsNullOrEmpty(sheetTitle) &&
+                    _i18nOverridesBySheet.TryGetValue(sheetTitle, out var dict) &&
+                    dict.ContainsKey(key))
+                {
+                    __result = true;
+                    return;
+                }
+                if (_i18nFlatKeys.ContainsKey(key))
+                    __result = true;
             }
-            if (_i18nFlatKeys.ContainsKey(key))
-                __result = true;
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "Language_Has_2_Postfix", ex);
+            }
         }
 
         /// <summary>Postfix for <c>Language.DoSwitch</c> re-injecting mod localization sheets after a language change.</summary>
@@ -4803,16 +4845,23 @@ namespace SilksongMobileAPI
         /// </summary>
         public static void UIText_set_text_Prefix(ref string __0)
         {
-            if (!string.IsNullOrEmpty(__0))
+            try
             {
-                if (__0.StartsWith("!!", StringComparison.Ordinal) || __0.StartsWith("!_", StringComparison.Ordinal) || __0.StartsWith("#!#", StringComparison.Ordinal))
+                if (!string.IsNullOrEmpty(__0))
                 {
-                    __0 = ResolvePlaceholderText(__0);
+                    if (__0.StartsWith("!!", StringComparison.Ordinal) || __0.StartsWith("!_", StringComparison.Ordinal) || __0.StartsWith("#!#", StringComparison.Ordinal))
+                    {
+                        __0 = ResolvePlaceholderText(__0);
+                    }
+                    else if (_i18nFlatKeys.TryGetValue(__0, out var directVal))
+                    {
+                        __0 = directVal;
+                    }
                 }
-                else if (_i18nFlatKeys.TryGetValue(__0, out var directVal))
-                {
-                    __0 = directVal;
-                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "UIText_set_text_Prefix", ex);
             }
         }
 
@@ -6773,12 +6822,20 @@ namespace SilksongMobileAPI
         /// </summary>
         public static bool ToolItemManager_IsToolEquipped_Prefix(ToolItem tool, ToolEquippedReadSource readSource, ref bool __result)
         {
-            if (tool == null || !PlayerData.HasInstance || PlayerData.instance == null || ManagerSingleton<ToolItemManager>.Instance == null)
+            try
             {
-                __result = false;
-                return false;
+                if (tool == null || !PlayerData.HasInstance || PlayerData.instance == null || ManagerSingleton<ToolItemManager>.Instance == null)
+                {
+                    __result = false;
+                    return false;
+                }
+                return true;
             }
-            return true;
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "ToolItemManager_IsToolEquipped_Prefix", ex);
+                return true;
+            }
         }
 
         /// <summary>
@@ -6787,12 +6844,20 @@ namespace SilksongMobileAPI
         /// </summary>
         public static bool ToolItemManager_IsToolEquippedString_Prefix(string name, ref bool __result)
         {
-            if (string.IsNullOrEmpty(name) || !PlayerData.HasInstance || PlayerData.instance == null)
+            try
             {
-                __result = false;
-                return false;
+                if (string.IsNullOrEmpty(name) || !PlayerData.HasInstance || PlayerData.instance == null)
+                {
+                    __result = false;
+                    return false;
+                }
+                return true;
             }
-            return true;
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "ToolItemManager_IsToolEquippedString_Prefix", ex);
+                return true;
+            }
         }
 
         /// <summary>

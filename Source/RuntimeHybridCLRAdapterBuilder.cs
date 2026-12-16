@@ -416,82 +416,90 @@ namespace SilksongMobileAPI
         /// </summary>
         public static bool RegisterMonoModDetourChain(string modName, MethodBase targetMethod, MethodInfo detourMethod, object target)
         {
-            if (targetMethod == null || detourMethod == null) return false;
-            var dParams = detourMethod.GetParameters();
-            if (dParams.Length == 0) return false;
-            // First detour parameter is always the orig delegate; synthesize a tracker delegate matching its signature.
-            var origDel = BuildOrigTrackerDelegate(dParams[0].ParameterType);
-            if (origDel == null) return false;
-
-            string key = GetMethodKey(targetMethod);
-            if (ShouldSkipProblematicNativeHook(modName, targetMethod, key))
-                return false;
-
-            MethodHookChain chain;
-            int chainId;
-            lock (_chainsByKey)
+            try
             {
-                if (!_chainsByKey.TryGetValue(key, out chain))
+                if (targetMethod == null || detourMethod == null) return false;
+                var dParams = detourMethod.GetParameters();
+                if (dParams.Length == 0) return false;
+                // First detour parameter is always the orig delegate; synthesize a tracker delegate matching its signature.
+                var origDel = BuildOrigTrackerDelegate(dParams[0].ParameterType);
+                if (origDel == null) return false;
+
+                string key = GetMethodKey(targetMethod);
+                if (ShouldSkipProblematicNativeHook(modName, targetMethod, key))
+                    return false;
+
+                MethodHookChain chain;
+                int chainId;
+                lock (_chainsByKey)
                 {
-                    chainId = _nextChainId++;
-                    var declType = targetMethod.DeclaringType;
-                    string declShort = declType?.Name ?? "";
-                    var retType = (targetMethod is MethodInfo mi) ? mi.ReturnType : typeof(void);
-                    chain = new MethodHookChain
+                    if (!_chainsByKey.TryGetValue(key, out chain))
                     {
-                        ChainId = chainId,
-                        Key = key,
-                        TargetMethod = targetMethod,
-                        DeclaringType = declType,
-                        IsStatic = targetMethod.IsStatic,
-                        ReturnType = retType,
-                        DefaultReturnValue = GetDefaultValue(retType),
-                        TargetParams = targetMethod.GetParameters(),
-                        IsEnemyJournalManager = declShort == "EnemyJournalManager",
-                        IsCustomSceneManager = declShort == "CustomSceneManager",
-                        IsUIManagerOrMenuScreen = declShort == "UIManager" || declShort == "MenuScreen",
-                        IsNailSlashStart = (declShort == "NailSlash" || declShort == "NailAttackBase") &&
-                                           (targetMethod.Name == "StartSlash" || targetMethod.Name == "OnSlashStarting" || targetMethod.Name == "StartAttack"),
-                        IsFinalJudgeFsmStateEnter = false,
-                        PlayMakerTargetKind = ClassifyPlayMakerTargetKind(declType, targetMethod.Name)
-                    };
-                    _chainsByKey[key] = chain;
-                    if (key.StartsWith("DamageHero::NailClash(", StringComparison.Ordinal))
-                    {
-                        _cachedNailClashChain = chain;
-                        _nailClashChainLookupDone = true;
+                        chainId = _nextChainId++;
+                        var declType = targetMethod.DeclaringType;
+                        string declShort = declType?.Name ?? "";
+                        var retType = (targetMethod is MethodInfo mi) ? mi.ReturnType : typeof(void);
+                        chain = new MethodHookChain
+                        {
+                            ChainId = chainId,
+                            Key = key,
+                            TargetMethod = targetMethod,
+                            DeclaringType = declType,
+                            IsStatic = targetMethod.IsStatic,
+                            ReturnType = retType,
+                            DefaultReturnValue = GetDefaultValue(retType),
+                            TargetParams = targetMethod.GetParameters(),
+                            IsEnemyJournalManager = declShort == "EnemyJournalManager",
+                            IsCustomSceneManager = declShort == "CustomSceneManager",
+                            IsUIManagerOrMenuScreen = declShort == "UIManager" || declShort == "MenuScreen",
+                            IsNailSlashStart = (declShort == "NailSlash" || declShort == "NailAttackBase") &&
+                                               (targetMethod.Name == "StartSlash" || targetMethod.Name == "OnSlashStarting" || targetMethod.Name == "StartAttack"),
+                            IsFinalJudgeFsmStateEnter = false,
+                            PlayMakerTargetKind = ClassifyPlayMakerTargetKind(declType, targetMethod.Name)
+                        };
+                        _chainsByKey[key] = chain;
+                        if (key.StartsWith("DamageHero::NailClash(", StringComparison.Ordinal))
+                        {
+                            _cachedNailClashChain = chain;
+                            _nailClashChainLookupDone = true;
+                        }
+                        if ((uint)chainId < MaxChains)
+                            _chainsById[chainId] = chain;
                     }
-                    if ((uint)chainId < MaxChains)
-                        _chainsById[chainId] = chain;
-                }
-                else
-                {
-                    chainId = chain.ChainId;
-                }
-            }
-
-            lock (chain.MonoModDetours)
-            {
-                if (!chain.MonoModDetours.Any(d => d.DetourMethod == detourMethod && ReferenceEquals(d.Target, target)))
-                {
-                    chain.MonoModDetours.Add(new MonoModDetourEntry
+                    else
                     {
-                        ModName = modName ?? "MonoModHook",
-                        DetourMethod = detourMethod,
-                        Target = target,
-                        OrigTrackDelegate = origDel
-                    });
-                    chain.MonoModDetourArray = chain.MonoModDetours.ToArray();
+                        chainId = chain.ChainId;
+                    }
                 }
-            }
 
-            UpdateChainFastPathFlags(chain);
-            if (!chain.NativeHookInstalled)
-            {
-                chain.NativeHookInstalled = InstallNativeHookForChain(modName, chainId, chain, null, null);
+                lock (chain.MonoModDetours)
+                {
+                    if (!chain.MonoModDetours.Any(d => d.DetourMethod == detourMethod && ReferenceEquals(d.Target, target)))
+                    {
+                        chain.MonoModDetours.Add(new MonoModDetourEntry
+                        {
+                            ModName = modName ?? "MonoModHook",
+                            DetourMethod = detourMethod,
+                            Target = target,
+                            OrigTrackDelegate = origDel
+                        });
+                        chain.MonoModDetourArray = chain.MonoModDetours.ToArray();
+                    }
+                }
+
+                UpdateChainFastPathFlags(chain);
+                if (!chain.NativeHookInstalled)
+                {
+                    chain.NativeHookInstalled = InstallNativeHookForChain(modName, chainId, chain, null, null);
+                }
+                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[AdapterBuilder] Registered MonoMod.RuntimeDetour.Hook on {key} (mod='{modName}', chainId={chainId}).");
+                return chain.NativeHookInstalled;
             }
-            SilksongMobileAPIPlugin.LogDiagnosticInfo($"[AdapterBuilder] Registered MonoMod.RuntimeDetour.Hook on {key} (mod='{modName}', chainId={chainId}).");
-            return chain.NativeHookInstalled;
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("RuntimeHybridCLRAdapterBuilder", "RegisterMonoModDetourChain", ex);
+                return false;
+            }
         }
 
         /// <summary>
@@ -1135,6 +1143,8 @@ namespace SilksongMobileAPI
             int priority = HarmonyLib.Priority.Normal,
             string ownerId = null)
         {
+            try
+            {
             if (targetMethod == null) return false;
             if (prefixMethod == null && postfixMethod == null && finalizerMethod == null) return false;
             if (targetMethod.IsGenericMethod || targetMethod.IsGenericMethodDefinition ||
@@ -1289,6 +1299,12 @@ namespace SilksongMobileAPI
             }
 
             return chain.NativeHookInstalled;
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("RuntimeHybridCLRAdapterBuilder", "RegisterOrUpdateHookChain", ex);
+                return false;
+            }
         }
 
         /// <summary>
@@ -1648,23 +1664,30 @@ namespace SilksongMobileAPI
         /// </summary>
         public static void DispatchManagedZeroArgPostfix(string methodKey, object instance)
         {
-            if (string.IsNullOrEmpty(methodKey)) return;
-            bool isStartAttack = methodKey.EndsWith("::StartAttack()", StringComparison.Ordinal);
-            if (isStartAttack)
+            try
             {
-                HarmonyBridge.EnsureCustomNailSlashColliderAndAnimReady(instance);
+                if (string.IsNullOrEmpty(methodKey)) return;
+                bool isStartAttack = methodKey.EndsWith("::StartAttack()", StringComparison.Ordinal);
+                if (isStartAttack)
+                {
+                    HarmonyBridge.EnsureCustomNailSlashColliderAndAnimReady(instance);
+                }
+                MethodHookChain chain;
+                lock (_chainsByKey)
+                {
+                    if (!_chainsByKey.TryGetValue(methodKey, out chain) || chain == null)
+                        return;
+                }
+                object dummyRes = null;
+                InvokeChainPostfixesAndFinalizers(chain, instance, Array.Empty<object>(), ref dummyRes, null, true);
+                if (isStartAttack)
+                {
+                    HarmonyBridge.EnsureCustomNailSlashColliderAndAnimReady(instance);
+                }
             }
-            MethodHookChain chain;
-            lock (_chainsByKey)
+            catch (Exception ex)
             {
-                if (!_chainsByKey.TryGetValue(methodKey, out chain) || chain == null)
-                    return;
-            }
-            object dummyRes = null;
-            InvokeChainPostfixesAndFinalizers(chain, instance, Array.Empty<object>(), ref dummyRes, null, true);
-            if (isStartAttack)
-            {
-                HarmonyBridge.EnsureCustomNailSlashColliderAndAnimReady(instance);
+                SilksongMobileAPIPlugin.LogApiCatch("RuntimeHybridCLRAdapterBuilder", "DispatchManagedZeroArgPostfix", ex);
             }
         }
 

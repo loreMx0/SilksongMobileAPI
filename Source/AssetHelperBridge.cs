@@ -7516,6 +7516,8 @@ namespace SilksongMobileAPI
             private FieldInfo _rotateDoneField;
             /// <summary>True once Song Knight has entered the safe interior after combat starts.</summary>
             private bool _armed;
+            /// <summary>Next unscaled timestamp allowed to poll <see cref="_hpRecheckField"/> while disarmed.</summary>
+            private float _nextArmCheckTime;
             /// <summary>Timestamp of the previous OOB rescue to enforce <see cref="RescueCooldown"/>.</summary>
             private float _lastRescueTime = -10f;
             /// <summary>Counter alternated by bit parity to pick between dash and jump re-entry attacks.</summary>
@@ -7551,6 +7553,10 @@ namespace SilksongMobileAPI
                 // Stay disarmed during intro/spawn so Song Knight enters the arena naturally.
                 if (!_armed)
                 {
+                    float nowUnscaled = Time.unscaledTime;
+                    if (nowUnscaled < _nextArmCheckTime) return;
+                    _nextArmCheckTime = nowUnscaled + 0.25f;
+
                     bool fightStarted = _hpRecheckField == null ||
                         (_hpRecheckField.GetValue(null) is bool b && b);
                     if (fightStarted && pos.x >= SafeMinX && pos.x <= SafeMaxX && pos.y >= 5.5f && pos.y <= 19.0f)
@@ -9683,6 +9689,10 @@ namespace SilksongMobileAPI
         private static FieldInfo _aePhase2Field;
         private static FieldInfo _aePhase3Field;
         private static FieldInfo _aeNormalCombatField;
+        private static PropertyInfo _aeNormalCombatValProp;
+        private static bool _aeNormalCombatValPropResolved;
+        private static PropertyInfo _aeEndFightQuotaValProp;
+        private static bool _aeEndFightQuotaValPropResolved;
 
         private static readonly HashSet<string> _aeParryableStates = new HashSet<string>(StringComparer.Ordinal)
         {
@@ -9752,10 +9762,16 @@ namespace SilksongMobileAPI
                 {
                     object ncObj = _aeNormalCombatField.GetValue(null);
                     if (ncObj is bool ncBool && ncBool) return false;
-                    if (ncObj != null && ncObj.GetType().Name.StartsWith("ConfigEntry", StringComparison.Ordinal))
+                    if (ncObj != null)
                     {
-                        var valProp = ncObj.GetType().GetProperty("Value", BindingFlags.Instance | BindingFlags.Public);
-                        if (valProp != null && valProp.GetValue(ncObj, null) is bool cfgVal && cfgVal)
+                        if (!_aeNormalCombatValPropResolved)
+                        {
+                            _aeNormalCombatValPropResolved = true;
+                            var ncType = ncObj.GetType();
+                            if (ncType.Name.StartsWith("ConfigEntry", StringComparison.Ordinal))
+                                _aeNormalCombatValProp = ncType.GetProperty("Value", BindingFlags.Instance | BindingFlags.Public);
+                        }
+                        if (_aeNormalCombatValProp != null && _aeNormalCombatValProp.GetValue(ncObj, null) is bool cfgVal && cfgVal)
                             return false;
                     }
                 }
@@ -9765,10 +9781,16 @@ namespace SilksongMobileAPI
                 {
                     object eqObj = _aeEndFightQuotaField.GetValue(null);
                     if (eqObj is int eqInt) endQuota = eqInt;
-                    else if (eqObj != null && eqObj.GetType().Name.StartsWith("ConfigEntry", StringComparison.Ordinal))
+                    else if (eqObj != null)
                     {
-                        var valProp = eqObj.GetType().GetProperty("Value", BindingFlags.Instance | BindingFlags.Public);
-                        if (valProp != null && valProp.GetValue(eqObj, null) is int cfgEq)
+                        if (!_aeEndFightQuotaValPropResolved)
+                        {
+                            _aeEndFightQuotaValPropResolved = true;
+                            var eqType = eqObj.GetType();
+                            if (eqType.Name.StartsWith("ConfigEntry", StringComparison.Ordinal))
+                                _aeEndFightQuotaValProp = eqType.GetProperty("Value", BindingFlags.Instance | BindingFlags.Public);
+                        }
+                        if (_aeEndFightQuotaValProp != null && _aeEndFightQuotaValProp.GetValue(eqObj, null) is int cfgEq)
                             endQuota = cfgEq;
                     }
                 }
@@ -9810,12 +9832,14 @@ namespace SilksongMobileAPI
             public HealthManager BossHm;
             public PlayMakerFSM BossCtrlFsm;
             private bool _strippedBlockedHitEvents;
+            private float _nextLookupRetryTime;
 
             /// <summary>Caches the boss HealthManager and PlayMakerFSM references on spawn.</summary>
             private void Awake()
             {
                 if (BossHm == null) BossHm = GetComponent<HealthManager>();
                 if (BossCtrlFsm == null) BossCtrlFsm = FSMUtility.LocateMyFSM(gameObject, "Control");
+                _nextLookupRetryTime = Time.unscaledTime + 0.25f;
                 if (BossHm != null)
                 {
                     try
@@ -9877,8 +9901,16 @@ namespace SilksongMobileAPI
             /// <summary>Synchronizes Aeternal Everwatcher's parry guard state each LateUpdate.</summary>
             private void EnforceParryState()
             {
-                if (BossHm == null) BossHm = GetComponent<HealthManager>();
-                if (BossCtrlFsm == null) BossCtrlFsm = FSMUtility.LocateMyFSM(gameObject, "Control");
+                if (BossHm == null || BossCtrlFsm == null)
+                {
+                    float now = Time.unscaledTime;
+                    if (now >= _nextLookupRetryTime)
+                    {
+                        _nextLookupRetryTime = now + 0.25f;
+                        if (BossHm == null) BossHm = GetComponent<HealthManager>();
+                        if (BossCtrlFsm == null) BossCtrlFsm = FSMUtility.LocateMyFSM(gameObject, "Control");
+                    }
+                }
                 if (BossHm == null) return;
                 StripAllBlockedHitTransitionsIfNeeded();
                 if (ShouldAeternalEverwatcherKeepParryOnlyHpLock())

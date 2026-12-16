@@ -62,6 +62,7 @@ namespace SilksongMobileAPI
         public static ConfigEntry<bool> CfgEnableVerboseApiLogging { get; private set; }
         public static ConfigEntry<bool> CfgEnableCombatSpamFilter { get; private set; }
         public static ConfigEntry<bool> CfgEnableCircularBubbleButton { get; private set; }
+        public static ConfigEntry<bool> CfgDarkMode { get; private set; }
         public static ConfigEntry<bool> CfgEnablePatchworkBubbleBridge { get; private set; }
         public static ConfigEntry<bool> CfgEnableJsonAotFix { get; private set; }
         public static ConfigEntry<bool> CfgEnableCrashReporter { get; private set; }
@@ -109,6 +110,7 @@ namespace SilksongMobileAPI
 
         // Zero-allocation cached Silksong Dark-Crimson & Gold IMGUI Theme
         private static bool _themeInitialized;
+        private static bool _themeInitializedDarkMode = true;
         private static Texture2D _texWinBg;
         private static Texture2D _texCardBg;
         private static Texture2D _texBtnNormal;
@@ -164,21 +166,36 @@ namespace SilksongMobileAPI
         /// <summary>Lazily initializes and caches all IMGUI <see cref="GUIStyle"/> instances and theme textures once.</summary>
         private static void EnsureGuiThemeInitialized()
         {
-            if (_themeInitialized && _texWinBg != null && _styleWindow != null) return;
+            bool wantDark = PondUiTheme.IsDarkMode;
+            if (_themeInitialized && _themeInitializedDarkMode == wantDark && _texWinBg != null && _styleWindow != null) return;
             _themeInitialized = true;
+            _themeInitializedDarkMode = wantDark;
 
-            // Pond UI Palette (Warm Alabaster, Soft Stone, Deep Ink, Pond Coral & Sage — zero extra allocations)
-            _texWinBg = MakeBorderedTex(16, 16, new Color(0.98f, 0.97f, 0.95f, 0.97f), new Color(0.86f, 0.82f, 0.76f, 1.00f), 2);
-            _texCardBg = MakeBorderedTex(12, 12, new Color(0.95f, 0.93f, 0.89f, 0.96f), new Color(0.87f, 0.84f, 0.78f, 0.95f), 1);
-            _texBtnNormal = MakeBorderedTex(12, 12, new Color(0.92f, 0.89f, 0.85f, 0.98f), new Color(0.83f, 0.79f, 0.73f, 1.00f), 1);
-            _texBtnHover = MakeBorderedTex(12, 12, new Color(0.88f, 0.84f, 0.78f, 1.00f), new Color(0.88f, 0.43f, 0.33f, 0.95f), 1);
-            _texBtnActive = MakeBorderedTex(12, 12, new Color(0.88f, 0.43f, 0.33f, 1.00f), new Color(0.76f, 0.33f, 0.24f, 1.00f), 2);
-            _texFloatBtn = MakeBorderedTex(16, 16, new Color(0.96f, 0.94f, 0.91f, 0.96f), new Color(0.88f, 0.43f, 0.33f, 0.95f), 2);
-            _texFloatBtnOpen = MakeBorderedTex(16, 16, new Color(0.32f, 0.55f, 0.46f, 0.98f), new Color(0.24f, 0.44f, 0.36f, 1.00f), 2);
+            // Flat neutral-gray Dark Mode (default) or Warm Alabaster Light Mode — 1px borders, zero gradients
+            if (wantDark)
+            {
+                _texWinBg = MakeBorderedTex(16, 16, new Color(0.06f, 0.07f, 0.08f, 0.98f), new Color(0.17f, 0.19f, 0.23f, 1.00f), 1);
+                _texCardBg = MakeBorderedTex(12, 12, new Color(0.09f, 0.10f, 0.12f, 0.98f), new Color(0.17f, 0.19f, 0.23f, 1.00f), 1);
+                _texBtnNormal = MakeBorderedTex(12, 12, new Color(0.12f, 0.14f, 0.18f, 0.98f), new Color(0.20f, 0.23f, 0.28f, 1.00f), 1);
+                _texBtnHover = MakeBorderedTex(12, 12, new Color(0.16f, 0.19f, 0.24f, 1.00f), new Color(0.88f, 0.43f, 0.33f, 0.95f), 1);
+                _texBtnActive = MakeBorderedTex(12, 12, new Color(0.88f, 0.43f, 0.33f, 1.00f), new Color(0.76f, 0.33f, 0.24f, 1.00f), 1);
+                _texFloatBtn = MakeBorderedTex(16, 16, new Color(0.09f, 0.10f, 0.12f, 0.96f), new Color(0.88f, 0.43f, 0.33f, 0.95f), 1);
+                _texFloatBtnOpen = MakeBorderedTex(16, 16, new Color(0.18f, 0.43f, 0.35f, 0.98f), new Color(0.13f, 0.34f, 0.27f, 1.00f), 1);
+            }
+            else
+            {
+                _texWinBg = MakeBorderedTex(16, 16, new Color(0.98f, 0.97f, 0.95f, 0.98f), new Color(0.85f, 0.81f, 0.75f, 1.00f), 1);
+                _texCardBg = MakeBorderedTex(12, 12, new Color(0.95f, 0.93f, 0.89f, 0.98f), new Color(0.85f, 0.81f, 0.75f, 1.00f), 1);
+                _texBtnNormal = MakeBorderedTex(12, 12, new Color(0.92f, 0.89f, 0.85f, 0.98f), new Color(0.80f, 0.76f, 0.70f, 1.00f), 1);
+                _texBtnHover = MakeBorderedTex(12, 12, new Color(0.87f, 0.83f, 0.77f, 1.00f), new Color(0.78f, 0.31f, 0.21f, 0.95f), 1);
+                _texBtnActive = MakeBorderedTex(12, 12, new Color(0.78f, 0.31f, 0.21f, 1.00f), new Color(0.65f, 0.24f, 0.16f, 1.00f), 1);
+                _texFloatBtn = MakeBorderedTex(16, 16, new Color(0.96f, 0.94f, 0.91f, 0.96f), new Color(0.78f, 0.31f, 0.21f, 0.95f), 1);
+                _texFloatBtnOpen = MakeBorderedTex(16, 16, new Color(0.21f, 0.43f, 0.35f, 0.98f), new Color(0.16f, 0.35f, 0.28f, 1.00f), 1);
+            }
 
-            Color pondInk = new Color(0.11f, 0.10f, 0.09f, 1f);
-            Color pondMuted = new Color(0.36f, 0.33f, 0.30f, 1f);
-            Color pondCoralText = new Color(0.79f, 0.34f, 0.24f, 1f);
+            Color pondInk = PondUiTheme.Ink;
+            Color pondMuted = PondUiTheme.Muted;
+            Color pondCoralText = PondUiTheme.CoralDeep;
 
             _styleWindow = new GUIStyle(GUI.skin.window)
             {
@@ -622,6 +639,9 @@ namespace SilksongMobileAPI
                     "Suppress repetitive per-frame combat log spam during boss fights to prevent disk I/O stutters.");
                 CfgEnableCircularBubbleButton = Config.Bind("UI", "EnableCircularBubbleButton", true,
                     "Register 'PC Mods & Keys' circular button inside the native CircularFloatingWindow mod bubble.");
+                CfgDarkMode = Config.Bind("UI", "DarkMode", true,
+                    "Use flat dark neutral-gray theme (default: true) across IRIS loading screen, Mod Console, and IMGUI fallback.");
+                CfgDarkMode.SettingChanged += (_, __) => { try { Instance?.ApplyModConsoleTheme(); } catch { } };
                 CfgEnablePatchworkBubbleBridge = Config.Bind("UI", "EnablePatchworkBubbleBridge", true,
                     "Ensure Patchwork ('Patchwork Skins') is registered in the CircularFloatingWindow mod bubble and supports in-game skin switching in Player mode.");
                 CfgEnableJsonAotFix = Config.Bind("Compatibility", "EnableNewtonsoftJsonAotFix", true,
@@ -841,34 +861,38 @@ namespace SilksongMobileAPI
         // =====================================================================
         internal static class PondUiTheme
         {
-            public static readonly Color Paper       = new Color32(250, 248, 244, 255); // #FAF8F4
-            public static readonly Color Card        = new Color32(243, 239, 232, 250); // #F3EFE8
-            public static readonly Color CardBorder  = new Color32(226, 219, 207, 255); // #E2DBCF
-            public static readonly Color Pill        = new Color32(235, 229, 218, 250); // #EBE5DA
-            public static readonly Color PillHover   = new Color32(222, 214, 200, 255); // #DED6C8
-            public static readonly Color Track       = new Color32(227, 220, 208, 255); // #E3DCD0
-            public static readonly Color Ink         = new Color32(29, 27, 24, 255);    // #1D1B18
-            public static readonly Color Muted       = new Color32(107, 101, 94, 255);  // #6B655E
-            public static readonly Color Coral       = new Color32(224, 109, 83, 255);  // #E06D53
-            public static readonly Color CoralDeep   = new Color32(196, 77, 52, 255);   // #C44D34
-            public static readonly Color Sage        = new Color32(82, 139, 118, 255);  // #528B76
-            public static readonly Color SageDeep    = new Color32(55, 112, 92, 255);   // #37705C
-            public static readonly Color Sky         = new Color32(90, 127, 163, 255);  // #5A7FA3
-            public static readonly Color SkyDeep     = new Color32(62, 100, 138, 255);  // #3E648A
-            public static readonly Color Amber       = new Color32(204, 140, 56, 255);  // #CC8C38
-            public static readonly Color White       = new Color32(255, 255, 255, 255);
+            public static bool IsDarkMode => SilksongMobileAPIPlugin.CfgDarkMode?.Value ?? true;
+
+            // Dark Mode: flat neutral grays (#0F1115 / #16191F / #1F242D, 1px #2A2F3A border, #E06D53 coral accent)
+            // Light Mode: warm alabaster (#FAF8F4 / #F3EFE8 / #EBE5DA, 1px #D8CFC0 border, #C85036 coral accent)
+            public static Color Paper      => IsDarkMode ? (Color)new Color32(15, 17, 21, 252)   : (Color)new Color32(250, 248, 244, 255);
+            public static Color Card       => IsDarkMode ? (Color)new Color32(22, 25, 31, 252)   : (Color)new Color32(243, 239, 232, 252);
+            public static Color CardBorder => IsDarkMode ? (Color)new Color32(42, 47, 58, 255)   : (Color)new Color32(216, 207, 192, 255);
+            public static Color Pill       => IsDarkMode ? (Color)new Color32(31, 36, 45, 255)   : (Color)new Color32(235, 229, 218, 255);
+            public static Color PillHover  => IsDarkMode ? (Color)new Color32(42, 48, 60, 255)   : (Color)new Color32(221, 213, 198, 255);
+            public static Color Track      => IsDarkMode ? (Color)new Color32(38, 44, 54, 255)   : (Color)new Color32(221, 213, 199, 255);
+            public static Color Ink        => IsDarkMode ? (Color)new Color32(241, 243, 246, 255): (Color)new Color32(26, 24, 22, 255);
+            public static Color Muted      => IsDarkMode ? (Color)new Color32(155, 163, 176, 255): (Color)new Color32(87, 81, 74, 255);
+            public static Color Coral      => IsDarkMode ? (Color)new Color32(224, 109, 83, 255) : (Color)new Color32(200, 80, 54, 255);
+            public static Color CoralDeep  => IsDarkMode ? (Color)new Color32(252, 165, 165, 255): (Color)new Color32(181, 61, 38, 255);
+            public static Color Sage       => IsDarkMode ? (Color)new Color32(45, 110, 88, 255)  : (Color)new Color32(54, 110, 90, 255);
+            public static Color SageDeep   => IsDarkMode ? (Color)new Color32(110, 231, 183, 255): (Color)new Color32(31, 92, 71, 255);
+            public static Color Sky        => IsDarkMode ? (Color)new Color32(48, 90, 128, 255)  : (Color)new Color32(58, 98, 136, 255);
+            public static Color SkyDeep    => IsDarkMode ? (Color)new Color32(147, 197, 253, 255): (Color)new Color32(37, 77, 116, 255);
+            public static Color Amber      => IsDarkMode ? (Color)new Color32(158, 99, 24, 255)  : (Color)new Color32(168, 104, 24, 255);
+            public static Color AmberDeep  => IsDarkMode ? (Color)new Color32(252, 211, 77, 255) : (Color)new Color32(138, 80, 12, 255);
+            public static readonly Color White = new Color32(255, 255, 255, 255);
 
             private static Sprite _cardSprite;
             private static Sprite _pillSprite;
             private static Sprite _dotSprite;
 
-            public static Sprite GetCardSprite() => _cardSprite ?? (_cardSprite = CreateRoundedSprite(32, 10));
-            public static Sprite GetPillSprite() => _pillSprite ?? (_pillSprite = CreateRoundedSprite(32, 13));
+            public static Sprite GetCardSprite() => _cardSprite ?? (_cardSprite = CreateRoundedSprite(32, 6));
+            public static Sprite GetPillSprite() => _pillSprite ?? (_pillSprite = CreateRoundedSprite(32, 8));
             public static Sprite GetDotSprite()  => _dotSprite  ?? (_dotSprite  = CreateRoundedSprite(16, 8));
 
             private static Sprite CreateRoundedSprite(int size, int radius)
             {
-                // Also log RebalancedCrests live state for zero-guess verification
                 try
                 {
                     var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
@@ -898,7 +922,6 @@ namespace SilksongMobileAPI
                     int b = Mathf.Min(radius, size / 2 - 1);
                     return Sprite.Create(tex, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, new Vector4(b, b, b, b));
                 }
-            // Swallow secondary errors inside diagnostic logging itself
                 catch
                 {
                     return null;
@@ -907,14 +930,7 @@ namespace SilksongMobileAPI
 
             public static void MapButtonColors(Color origBg, out Color pondBg, out Color pondText)
             {
-                // Already in Pond light palette? Preserve directly.
-                float lum = 0.299f * origBg.r + 0.587f * origBg.g + 0.114f * origBg.b;
-                if (lum > 0.78f)
-                {
-                    pondBg = origBg;
-                    pondText = Ink;
-                    return;
-                }
+                // Detect semantic accent hues first so both Dark & Light modes always pair fills with high-contrast text.
                 if (origBg.r > origBg.g + 0.14f && origBg.r > origBg.b + 0.12f)
                 {
                     pondBg = Coral;
@@ -944,16 +960,21 @@ namespace SilksongMobileAPI
 
             public static Color MapLabelColor(Color origColor)
             {
-                float lum = 0.299f * origColor.r + 0.587f * origColor.g + 0.114f * origColor.b;
-                if (lum < 0.45f) return origColor;
-                if (origColor.g > origColor.r + 0.14f && origColor.g > origColor.b)
+                // Semantic status colors map cleanly to high-contrast Dark or Light foreground tokens.
+                if (origColor.g > origColor.r + 0.12f && origColor.g > origColor.b)
                     return SageDeep;
-                if (origColor.b > origColor.r + 0.10f && origColor.b > origColor.g * 0.95f)
+                if (origColor.b > origColor.r + 0.10f && origColor.b > origColor.g * 0.92f)
                     return SkyDeep;
                 if (origColor.r > origColor.g + 0.16f && origColor.r > origColor.b + 0.16f)
                     return CoralDeep;
-                if (origColor.r > 0.85f && origColor.g > 0.72f && origColor.b < 0.72f)
-                    return CoralDeep;
+                if (origColor.r > 0.72f && origColor.g > 0.55f && origColor.b < 0.65f)
+                    return AmberDeep;
+                // Muted/mid-gray text stays muted in the active theme; everything else becomes crisp Ink.
+                float maxC = Mathf.Max(origColor.r, Mathf.Max(origColor.g, origColor.b));
+                float minC = Mathf.Min(origColor.r, Mathf.Min(origColor.g, origColor.b));
+                float lum = 0.299f * origColor.r + 0.587f * origColor.g + 0.114f * origColor.b;
+                if ((maxC - minC) < 0.10f && lum > 0.22f && lum < 0.80f)
+                    return Muted;
                 return Ink;
             }
         }
@@ -994,8 +1015,8 @@ namespace SilksongMobileAPI
             btn.targetGraphic = img;
             var cb = btn.colors;
             cb.normalColor = Color.white;
-            cb.highlightedColor = new Color(0.95f, 0.94f, 0.92f, 1f);
-            cb.pressedColor = new Color(0.86f, 0.84f, 0.81f, 1f);
+            cb.highlightedColor = PondUiTheme.IsDarkMode ? new Color(1.12f, 1.12f, 1.12f, 1f) : new Color(0.93f, 0.92f, 0.90f, 1f);
+            cb.pressedColor = PondUiTheme.IsDarkMode ? new Color(0.82f, 0.82f, 0.82f, 1f) : new Color(0.84f, 0.82f, 0.79f, 1f);
             cb.selectedColor = cb.highlightedColor;
             cb.fadeDuration = 0.08f;
             btn.colors = cb;
@@ -1028,7 +1049,8 @@ namespace SilksongMobileAPI
             Vector2 size,
             int fontSize,
             Color color,
-            TextAnchor align = TextAnchor.MiddleLeft)
+            TextAnchor align = TextAnchor.MiddleLeft,
+            bool mapColor = true)
         {
             var go = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Text));
             go.transform.SetParent(parent, false);
@@ -1045,7 +1067,7 @@ namespace SilksongMobileAPI
             txt.fontSize = fontSize;
             txt.fontStyle = FontStyle.Bold;
             txt.alignment = align;
-            txt.color = PondUiTheme.MapLabelColor(color);
+            txt.color = mapColor ? PondUiTheme.MapLabelColor(color) : color;
             txt.raycastTarget = false;
             return txt;
         }
@@ -1570,11 +1592,36 @@ namespace SilksongMobileAPI
                 }
             }
 
+            private struct CachedInputAction
+            {
+                public object Obj;
+                public Func<bool> WasPressedDel;
+                public Func<bool> IsPressedDel;
+                public Action ClearStateDel;
+            }
+
             private object _cachedInputActions;
-            private object _actCancel, _actPaneL, _actPaneR, _actDash, _actAttack, _actJump, _actLeft, _actRight, _actUp, _actDown;
+            private CachedInputAction _actCancel, _actPaneL, _actPaneR, _actDash, _actAttack, _actJump, _actLeft, _actRight, _actUp, _actDown;
             private PropertyInfo _wasPressedPi;
             private PropertyInfo _isPressedPi;
             private MethodInfo _clearStateMi;
+
+            private CachedInputAction BindAction(object obj, MethodInfo wasPressedGet, MethodInfo isPressedGet, MethodInfo clearStateMi)
+            {
+                var ca = new CachedInputAction { Obj = obj };
+                if (obj == null) return ca;
+                try
+                {
+                    if (wasPressedGet != null)
+                        ca.WasPressedDel = Delegate.CreateDelegate(typeof(Func<bool>), obj, wasPressedGet, false) as Func<bool>;
+                    if (isPressedGet != null)
+                        ca.IsPressedDel = Delegate.CreateDelegate(typeof(Func<bool>), obj, isPressedGet, false) as Func<bool>;
+                    if (clearStateMi != null)
+                        ca.ClearStateDel = Delegate.CreateDelegate(typeof(Action), obj, clearStateMi, false) as Action;
+                }
+                catch { }
+                return ca;
+            }
 
             /// <summary>Lazily caches InControl hero menu navigation actions used to browse the Godhome Journal.</summary>
             private void EnsureInputActionsCached()
@@ -1587,29 +1634,57 @@ namespace SilksongMobileAPI
                 var t = act.GetType();
                 const BindingFlags bf = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
                 object GetFieldOrProp(string n) => t.GetField(n, bf)?.GetValue(act) ?? t.GetProperty(n, bf)?.GetValue(act);
-                _actCancel = GetFieldOrProp("MenuCancel");
-                _actPaneL  = GetFieldOrProp("PaneLeft");
-                _actPaneR  = GetFieldOrProp("PaneRight");
-                _actDash   = GetFieldOrProp("Dash");
-                _actAttack = GetFieldOrProp("Attack");
-                _actJump   = GetFieldOrProp("Jump");
-                _actLeft   = GetFieldOrProp("Left");
-                _actRight  = GetFieldOrProp("Right");
-                _actUp     = GetFieldOrProp("Up");
-                _actDown   = GetFieldOrProp("Down");
-                var sample = _actJump ?? _actCancel ?? _actUp;
+                object rawCancel = GetFieldOrProp("MenuCancel");
+                object rawPaneL  = GetFieldOrProp("PaneLeft");
+                object rawPaneR  = GetFieldOrProp("PaneRight");
+                object rawDash   = GetFieldOrProp("Dash");
+                object rawAttack = GetFieldOrProp("Attack");
+                object rawJump   = GetFieldOrProp("Jump");
+                object rawLeft   = GetFieldOrProp("Left");
+                object rawRight  = GetFieldOrProp("Right");
+                object rawUp     = GetFieldOrProp("Up");
+                object rawDown   = GetFieldOrProp("Down");
+                var sample = rawJump ?? rawCancel ?? rawUp;
+                MethodInfo wasPressedGet = null;
+                MethodInfo isPressedGet = null;
                 if (sample != null)
                 {
                     var st = sample.GetType();
                     _wasPressedPi = st.GetProperty("WasPressed", bf);
                     _isPressedPi = st.GetProperty("IsPressed", bf);
                     _clearStateMi = st.GetMethod("ClearInputState", bf, null, Type.EmptyTypes, null);
+                    wasPressedGet = _wasPressedPi?.GetGetMethod(true);
+                    isPressedGet = _isPressedPi?.GetGetMethod(true);
                 }
+                _actCancel = BindAction(rawCancel, wasPressedGet, isPressedGet, _clearStateMi);
+                _actPaneL  = BindAction(rawPaneL,  wasPressedGet, isPressedGet, _clearStateMi);
+                _actPaneR  = BindAction(rawPaneR,  wasPressedGet, isPressedGet, _clearStateMi);
+                _actDash   = BindAction(rawDash,   wasPressedGet, isPressedGet, _clearStateMi);
+                _actAttack = BindAction(rawAttack, wasPressedGet, isPressedGet, _clearStateMi);
+                _actJump   = BindAction(rawJump,   wasPressedGet, isPressedGet, _clearStateMi);
+                _actLeft   = BindAction(rawLeft,   wasPressedGet, isPressedGet, _clearStateMi);
+                _actRight  = BindAction(rawRight,  wasPressedGet, isPressedGet, _clearStateMi);
+                _actUp     = BindAction(rawUp,     wasPressedGet, isPressedGet, _clearStateMi);
+                _actDown   = BindAction(rawDown,   wasPressedGet, isPressedGet, _clearStateMi);
             }
 
-            private bool WasPressed(object a) => a != null && _wasPressedPi != null && (bool)_wasPressedPi.GetValue(a);
-            private bool IsPressed(object a) => a != null && _isPressedPi != null && (bool)_isPressedPi.GetValue(a);
-            private void ClearState(object a) { if (a != null && _clearStateMi != null) _clearStateMi.Invoke(a, null); }
+            private bool WasPressed(in CachedInputAction a)
+            {
+                if (a.WasPressedDel != null) return a.WasPressedDel();
+                return a.Obj != null && _wasPressedPi != null && (bool)_wasPressedPi.GetValue(a.Obj);
+            }
+
+            private bool IsPressed(in CachedInputAction a)
+            {
+                if (a.IsPressedDel != null) return a.IsPressedDel();
+                return a.Obj != null && _isPressedPi != null && (bool)_isPressedPi.GetValue(a.Obj);
+            }
+
+            private void ClearState(in CachedInputAction a)
+            {
+                if (a.ClearStateDel != null) { a.ClearStateDel(); return; }
+                if (a.Obj != null && _clearStateMi != null) _clearStateMi.Invoke(a.Obj, null);
+            }
 
         /// <summary>Per-frame tick advancing virtual input pulses, deferred PC mod scan, UI/inventory/hero watchdogs, and periodic localization sync.</summary>
             private void Update()
@@ -2324,7 +2399,45 @@ namespace SilksongMobileAPI
             dImg.color = PondUiTheme.Coral;
             dImg.raycastTarget = false;
 
-            CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.59)", new Vector2(-100f, 392f), new Vector2(1100f, 44f), 24, PondUiTheme.Ink, TextAnchor.MiddleLeft);
+            // Subtle 1px outer border frame (flat, zero glow)
+            var borderGo = new GameObject("ConsoleBorderFrame", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image));
+            borderGo.transform.SetParent(_uGuiModConsolePanelGo.transform, false);
+            borderGo.transform.SetAsFirstSibling();
+            var brt = borderGo.GetComponent<RectTransform>();
+            brt.anchorMin = Vector2.zero;
+            brt.anchorMax = Vector2.one;
+            brt.offsetMin = new Vector2(-1.5f, -1.5f);
+            brt.offsetMax = new Vector2(1.5f, 1.5f);
+            var bImg = borderGo.GetComponent<UnityEngine.UI.Image>();
+            if (cardSprite != null) { bImg.sprite = cardSprite; bImg.type = UnityEngine.UI.Image.Type.Sliced; }
+            bImg.color = PondUiTheme.CardBorder;
+            bImg.raycastTarget = false;
+
+            var innerBgGo = new GameObject("ConsoleInnerFill", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image));
+            innerBgGo.transform.SetParent(_uGuiModConsolePanelGo.transform, false);
+            innerBgGo.transform.SetSiblingIndex(1);
+            var irt = innerBgGo.GetComponent<RectTransform>();
+            irt.anchorMin = Vector2.zero;
+            irt.anchorMax = Vector2.one;
+            irt.offsetMin = Vector2.zero;
+            irt.offsetMax = Vector2.zero;
+            var iImg = innerBgGo.GetComponent<UnityEngine.UI.Image>();
+            if (cardSprite != null) { iImg.sprite = cardSprite; iImg.type = UnityEngine.UI.Image.Type.Sliced; }
+            iImg.color = PondUiTheme.Paper;
+            iImg.raycastTarget = false;
+
+            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.60)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
+            hdrTitle.gameObject.name = "ConsoleHeaderTitle";
+
+            CreateUGuiButton(_uGuiModConsolePanelGo.transform, "ThemeToggleBtn", PondUiTheme.IsDarkMode ? "Theme: Dark" : "Theme: Light", new Vector2(455f, 392f), new Vector2(170f, 44f), PondUiTheme.Pill, PondUiTheme.Ink, 16, () =>
+            {
+                if (CfgDarkMode != null)
+                {
+                    CfgDarkMode.Value = !CfgDarkMode.Value;
+                    try { CfgDarkMode.ConfigFile?.Save(); } catch { }
+                }
+                ApplyModConsoleTheme();
+            });
 
             CreateUGuiButton(_uGuiModConsolePanelGo.transform, "CloseBtn", "Close [X]", new Vector2(630f, 392f), new Vector2(150f, 44f), PondUiTheme.Coral, PondUiTheme.White, 18, () => SetShowModPanel(false));
 
@@ -2364,6 +2477,64 @@ namespace SilksongMobileAPI
             crt.anchoredPosition = new Vector2(0f, -25f);
             crt.sizeDelta = new Vector2(1400f, 640f);
             _uGuiModConsoleContentRoot = contentGo.transform;
+        }
+
+        /// <summary>Re-applies the active Dark or Light theme colors across the Mod Console frame, header, tabs, and content without reloading scenes.</summary>
+        private void ApplyModConsoleTheme()
+        {
+            _themeInitialized = false;
+            if (_uGuiModConsolePanelGo == null) return;
+
+            var pImg = _uGuiModConsolePanelGo.GetComponent<UnityEngine.UI.Image>();
+            if (pImg != null) pImg.color = PondUiTheme.Paper;
+
+            var bImg = _uGuiModConsolePanelGo.transform.Find("ConsoleBorderFrame")?.GetComponent<UnityEngine.UI.Image>();
+            if (bImg != null) bImg.color = PondUiTheme.CardBorder;
+
+            var iImg = _uGuiModConsolePanelGo.transform.Find("ConsoleInnerFill")?.GetComponent<UnityEngine.UI.Image>();
+            if (iImg != null) iImg.color = PondUiTheme.Paper;
+
+            var dImg = _uGuiModConsolePanelGo.transform.Find("PondHeaderDot")?.GetComponent<UnityEngine.UI.Image>();
+            if (dImg != null) dImg.color = PondUiTheme.Coral;
+
+            var hdrTxt = _uGuiModConsolePanelGo.transform.Find("ConsoleHeaderTitle")?.GetComponent<UnityEngine.UI.Text>();
+            if (hdrTxt != null) hdrTxt.color = PondUiTheme.Ink;
+
+            var thTr = _uGuiModConsolePanelGo.transform.Find("ThemeToggleBtn");
+            if (thTr != null)
+            {
+                var thImg = thTr.GetComponent<UnityEngine.UI.Image>();
+                var thTxt = thTr.GetComponentInChildren<UnityEngine.UI.Text>();
+                if (thImg != null) thImg.color = PondUiTheme.Pill;
+                if (thTxt != null)
+                {
+                    thTxt.text = PondUiTheme.IsDarkMode ? "Theme: Dark" : "Theme: Light";
+                    thTxt.color = PondUiTheme.Ink;
+                }
+            }
+
+            var clTr = _uGuiModConsolePanelGo.transform.Find("CloseBtn");
+            if (clTr != null)
+            {
+                var clImg = clTr.GetComponent<UnityEngine.UI.Image>();
+                var clTxt = clTr.GetComponentInChildren<UnityEngine.UI.Text>();
+                if (clImg != null) clImg.color = PondUiTheme.Coral;
+                if (clTxt != null) clTxt.color = PondUiTheme.White;
+            }
+
+            var profTabTr = _uGuiModConsolePanelGo.transform.Find("Tab_Profile");
+            if (profTabTr != null)
+            {
+                var blinker = profTabTr.GetComponent<IrisUpdateBlinkBehavior>();
+                if (blinker != null)
+                    blinker.Init(profTabTr.GetComponent<UnityEngine.UI.Image>(), profTabTr.GetComponentInChildren<UnityEngine.UI.Text>(), "Profile", "Profile [UPDATE!]", PondUiTheme.Pill, PondUiTheme.Coral, PondUiTheme.Amber);
+            }
+
+            if (_uGuiModConsoleStatusText != null)
+                _uGuiModConsoleStatusText.color = PondUiTheme.SageDeep;
+
+            if (_showModPanel)
+                RebuildUGuiModConsoleContent();
         }
 
         /// <summary>Clears and reconstructs all UGUI widgets inside <see cref="_uGuiModConsoleContentRoot"/> for the active console tab.</summary>
@@ -3455,7 +3626,9 @@ namespace SilksongMobileAPI
             rt.sizeDelta = size;
 
             var bgImg = go.GetComponent<UnityEngine.UI.Image>();
-            bgImg.color = new Color(0.12f, 0.14f, 0.20f, 0.98f);
+            var pillSprite = PondUiTheme.GetPillSprite();
+            if (pillSprite != null) { bgImg.sprite = pillSprite; bgImg.type = UnityEngine.UI.Image.Type.Sliced; }
+            bgImg.color = PondUiTheme.IsDarkMode ? (Color)new Color32(31, 36, 45, 255) : (Color)new Color32(52, 48, 44, 255);
             bgImg.raycastTarget = true;
 
             // Filling animation bar (expands from left to right over 3.0 seconds while held)
@@ -3468,7 +3641,8 @@ namespace SilksongMobileAPI
             fillRt.anchoredPosition = Vector2.zero;
             fillRt.sizeDelta = new Vector2(0f, 0f);
             var fillImg = fillGo.GetComponent<UnityEngine.UI.Image>();
-            fillImg.color = new Color(0.22f, 0.62f, 0.38f, 0.95f);
+            if (pillSprite != null) { fillImg.sprite = pillSprite; fillImg.type = UnityEngine.UI.Image.Type.Sliced; }
+            fillImg.color = PondUiTheme.Sage;
             fillImg.raycastTarget = false;
 
             var lbl = CreateUGuiLabel(
@@ -3479,8 +3653,9 @@ namespace SilksongMobileAPI
                 Vector2.zero,
                 size,
                 16,
-                Color.white,
-                TextAnchor.MiddleCenter);
+                PondUiTheme.White,
+                TextAnchor.MiddleCenter,
+                false);
 
             var holdComp = go.AddComponent<IrisProfileHoldDownloadBehavior>();
             holdComp.FillRect = fillRt;
@@ -3518,6 +3693,10 @@ namespace SilksongMobileAPI
                 if (_uGuiModConsolePanelGo != null)
                 {
                     _uGuiModConsolePanelGo.SetActive(show);
+                }
+                if (_imguiRenderer != null)
+                {
+                    _imguiRenderer.enabled = show;
                 }
                 // Notify BepInEx PluginLoader when closed from inside our UI (skip if PluginLoader initiated the call)
                 if (!show && !fromPluginLoader)
@@ -4419,7 +4598,7 @@ namespace SilksongMobileAPI
             {
                 LogDiagnosticWarn($"[Profile] Startup profile init notice: {exProf.Message}");
             }
-            LogDiagnosticInfo($"IRIS v2.9.8.59 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
+            LogDiagnosticInfo($"IRIS v2.9.8.60 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
             AssetHelperBridge.SyncPaleAutomatonParryFreezeSetting();
             if (CfgEnableRemoteUpdateCheck?.Value ?? true)
             {
@@ -5160,7 +5339,7 @@ namespace SilksongMobileAPI
 
                 _panelRect.x = Mathf.Clamp(_panelRect.x, 16f, Mathf.Max(16f, vWidth - _panelRect.width - 16f));
                 _panelRect.y = Mathf.Clamp(_panelRect.y, 16f, Mathf.Max(16f, vHeight - _panelRect.height - 16f));
-                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.59)", _styleWindow);
+                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.60)", _styleWindow);
             }
             catch (System.Exception __apiEx_46) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L2463", __apiEx_46); }
             finally
@@ -5200,7 +5379,7 @@ namespace SilksongMobileAPI
             {
                 // 5-column digit pad (0-9)
                 GUILayout.Space(4f);
-                GUI.color = Color.yellow;
+                GUI.color = PondUiTheme.AmberDeep;
                 GUILayout.Label(mgr.GlobalStatusMessage);
                 GUI.color = Color.white;
                 // 6-column A-Z keyboard grid supporting tap or hold states
@@ -5227,7 +5406,7 @@ namespace SilksongMobileAPI
 
                     if (mod.PendingDeleteConfirm)
                     {
-                        GUI.color = Color.red;
+                        GUI.color = PondUiTheme.CoralDeep;
                         if (GUILayout.Button("CONFIRM DELETE?", GUILayout.Width(150f), GUILayout.Height(32f)))
                         {
                             mgr.UninstallMod(mod);
@@ -5290,7 +5469,7 @@ namespace SilksongMobileAPI
             if (!string.IsNullOrEmpty(mgr.GlobalStatusMessage))
             {
                 GUILayout.Space(4f);
-                GUI.color = Color.cyan;
+                GUI.color = PondUiTheme.SkyDeep;
                 GUILayout.Label(mgr.GlobalStatusMessage);
                 GUI.color = Color.white;
                 GUILayout.Space(4f);
@@ -5308,7 +5487,7 @@ namespace SilksongMobileAPI
 
                 if (item.IsInstalled)
                 {
-                    GUI.color = Color.green;
+                    GUI.color = PondUiTheme.SageDeep;
                     GUILayout.Label("[Installed]", GUILayout.Width(90f));
                     GUI.color = Color.white;
                 }
@@ -6260,6 +6439,11 @@ namespace SilksongMobileAPI
     /// <summary>Lightweight MonoBehaviour host that delegates Unity <see cref="OnGUI"/> rendering to <see cref="SilksongMobileAPIPlugin"/>.</summary>
     public sealed class ModConsoleIMGUIRenderer : MonoBehaviour
     {
+        private void Awake()
+        {
+            enabled = false;
+        }
+
         /// <summary>Forwards Unity IMGUI rendering passes to the active plugin instance.</summary>
         private void OnGUI()
         {
@@ -6346,7 +6530,7 @@ namespace SilksongMobileAPI
             "Translating Ancient Weaver Tablets",
             "Making Sure Hornet Says SHAW At Maximum Volume",
             "Opening The Golden Gates Of The Citadel",
-            "This Compatability Layer Is Sponsored By Raid Shadow Legends",
+            "This Compatibility Layer Is Sponsored By Raid Shadow Legends",
             "Delivering Mods To The Mask Maker"
         };
 
@@ -6613,7 +6797,7 @@ namespace SilksongMobileAPI
             var topStrip = CreatePanel(rootRect, "TopLetterboxStrip", new Vector2(0f, 504f), new Vector2(1920f, 72f), colStripBg).rectTransform;
             CreatePanel(topStrip, "TopStripBorder", new Vector2(0f, -36f), new Vector2(1920f, 1.5f), colBorder);
 
-            // Left Pond Coral Dot + "IRIS v2.9.8.59"
+            // Left Pond Coral Dot + "IRIS v2.9.8.60"
             var topDot = CreatePanel(topStrip, "TopSquareDot", new Vector2(-896f, 0f), new Vector2(12f, 12f), colCoral);
             if (dotSprite != null) topDot.sprite = dotSprite;
             _topVersionTextComp = CreateLabel(
@@ -6621,7 +6805,7 @@ namespace SilksongMobileAPI
                 "TopVersionLabel",
                 new Vector2(-420f, 0f),
                 new Vector2(920f, 40f),
-                "IRIS v2.9.8.59",
+                "IRIS v2.9.8.60",
                 20,
                 FontStyle.Bold,
                 colPrimary,
@@ -6705,7 +6889,7 @@ namespace SilksongMobileAPI
                 "BottomStepBadgeText",
                 Vector2.zero,
                 new Vector2(176f, 32f),
-                "IRIS v2.9.8.59",
+                "IRIS v2.9.8.60",
                 15,
                 FontStyle.Bold,
                 colPrimary,
@@ -6810,7 +6994,7 @@ namespace SilksongMobileAPI
                 "DisclaimerFooterLeft",
                 new Vector2(-420f, -328f),
                 new Vector2(680f, 36f),
-                "IRIS v2.9.8.59  //  PC MOD COMPATIBILITY LAYER",
+                "IRIS v2.9.8.60  //  PC MOD COMPATIBILITY LAYER",
                 17,
                 FontStyle.Bold,
                 colMuted,
@@ -7020,7 +7204,7 @@ namespace SilksongMobileAPI
                 _showingDisclaimer = false;
                 _watchdogElapsed = 0f;
             }
-            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.59)...");
+            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.60)...");
             TrySetBackgroundLoadingPriority(ThreadPriority.High);
             yield return null;
 
@@ -7117,12 +7301,12 @@ namespace SilksongMobileAPI
             Destroy(gameObject);
         }
 
-        /// <summary>Triggers a non-blocking max-generation garbage collection pass when explicitly invoked.</summary>
+        /// <summary>Triggers a garbage collection pass when explicitly invoked.</summary>
         private static void TryForcePreloaderGarbageCollection()
         {
             try
             {
-                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, false, false);
+                GC.Collect();
             }
             catch { }
         }
@@ -7143,8 +7327,16 @@ namespace SilksongMobileAPI
         /// <summary>Opens IRIS's installed-mods screen and skips the original menu transition.</summary>
         public static bool Prefix()
         {
-            NativeModMenu.OpenInstalledModsScreen();
-            return false;
+            try
+            {
+                NativeModMenu.OpenInstalledModsScreen();
+                return false;
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "UIManagerModListHook.Prefix", ex);
+                return true;
+            }
         }
     }
 }
