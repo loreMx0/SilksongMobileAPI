@@ -6,6 +6,7 @@
 // ============================================================================
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 
 namespace SilksongMobileAPI
@@ -19,6 +20,7 @@ namespace SilksongMobileAPI
     {
         // Synchronizes slot allocation across all 10 signature buckets.
         private static readonly object _poolLock = new object();
+        private static readonly HashSet<string> _warnedExhaustedBuckets = new HashSet<string>(StringComparer.Ordinal);
         // Per-bucket chainId lookup arrays and next-free slot counters:
         // Naming convention: I<argCount><argTypes>_<retType> where I=instance, V=void, B=bool, I=int, S=string, E=IEnumerator.
         private static readonly int[] _c_I0_V = new int[240];
@@ -98,7 +100,21 @@ namespace SilksongMobileAPI
                     case "I1S_I": if (_n_I1S_I < 20) { idx = _n_I1S_I++; _c_I1S_I[idx] = chainId; } break;
                 }
             }
-            if (idx < 0) return false;
+            if (idx < 0)
+            {
+                bool shouldWarn = false;
+                lock (_poolLock)
+                {
+                    if (_warnedExhaustedBuckets.Add(tag))
+                        shouldWarn = true;
+                }
+                if (shouldWarn)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticWarn(
+                        $"[PrecompiledHookPool] Hook slot bucket '{tag}' is exhausted (chainId={chainId}, target={target.DeclaringType?.Name}.{target.Name}); subsequent hooks with this signature will fall back.");
+                }
+                return false;
+            }
             // Resolve the static Pre_*/Post_* MethodInfo pair for the claimed slot index.
             var t = typeof(PrecompiledHookPool);
             pre = t.GetMethod($"Pre_{tag}_{idx}", BindingFlags.Static | BindingFlags.Public);

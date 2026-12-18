@@ -552,6 +552,10 @@ namespace SilksongMobileAPI
         /// Parses Thunderstore package JSON, excludes incompatible/deprecated/Windows-native or
         /// Architect/Stitchwork/SSMP packages, tags runtime adaptation hints, and sorts <see cref="OnlineCatalog"/>.
         /// </summary>
+        // Lock Thunderstore downloads to versions published strictly before the Sea of Sorrow DLC (2026-12-11 15:00 UTC)
+        // so users on the pre-DLC modded Android APK never pull incompatible DLC-updated mod binaries.
+        private static readonly DateTime PreDlcCutoffUtc = new DateTime(2026, 12, 11, 15, 0, 0, DateTimeKind.Utc);
+
         private void ParseThunderstoreCatalogJson(string json)
         {
             try
@@ -573,8 +577,31 @@ namespace SilksongMobileAPI
                         JArray versions = pkg.Value<JArray>("versions");
                         if (versions == null || versions.Count == 0) continue;
 
-                        // Thunderstore lists the newest version at index 0
-                        JObject latest = (JObject)versions[0];
+                        // Thunderstore lists versions newest-first; pick the newest version published before the Sea of Sorrow DLC.
+                        JObject latest = null;
+                        for (int vi = 0; vi < versions.Count; vi++)
+                        {
+                            var cand = versions[vi] as JObject;
+                            if (cand == null) continue;
+                            string createdStr = cand.Value<string>("date_created");
+                            if (string.IsNullOrEmpty(createdStr))
+                            {
+                                latest = cand;
+                                break;
+                            }
+                            if (DateTime.TryParse(
+                                    createdStr,
+                                    System.Globalization.CultureInfo.InvariantCulture,
+                                    System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal,
+                                    out DateTime createdUtc) &&
+                                createdUtc < PreDlcCutoffUtc)
+                            {
+                                latest = cand;
+                                break;
+                            }
+                        }
+                        if (latest == null) continue;
+
                         string ver = latest.Value<string>("version_number") ?? "1.0.0";
                         string desc = latest.Value<string>("description") ?? "";
                         string downloadUrl = latest.Value<string>("download_url") ?? "";
@@ -864,10 +891,13 @@ namespace SilksongMobileAPI
 
         /// <summary>
         /// Pure-C# ZIP extractor supporting Store (0) and Deflate (8 via synthetic GZip wrapper)
-        /// entries while stripping <c>BepInEx/plugins/</c> prefixes and blocking directory traversal.
+        /// entries while staging into a temp directory, enforcing an uncompressed size cap, stripping
+        /// <c>BepInEx/plugins/</c> prefixes, and blocking directory traversal.
         /// </summary>
         public static void ExtractZipBytesSafe(byte[] zipBytes, string targetDir)
         {
+            const long MaxTotalExtractedBytes = 512L * 1024L * 1024L; // 512 MB cap against zip bombs
+
             if (zipBytes == null || zipBytes.Length < 22)
                 throw new InvalidDataException("Invalid or empty zip archive.");
 
@@ -889,83 +919,150 @@ namespace SilksongMobileAPI
             int cdOffset = (int)ReadUInt32LE(zipBytes, eocdPos + 16);
             int pos = cdOffset;
 
-            for (int idx = 0; idx < totalEntries; idx++)
+            string cleanTarget = targetDir.TrimEnd('/', '\\');
+            string stagingDir = cleanTarget + ".staging_" + DateTime.UtcNow.Ticks;
+            Directory.CreateDirectory(stagingDir);
+
+            try
             {
-                if (pos + 46 > zipBytes.Length) break;
-                uint sig = ReadUInt32LE(zipBytes, pos);
-                if (sig != 0x02014B50u) break;
+                long totalExtractedBytes = 0;
+                byte[] copyBuf = new byte[65536];
 
-                int method = ReadUInt16LE(zipBytes, pos + 10);
-                uint crc32 = ReadUInt32LE(zipBytes, pos + 16);
-                int compSize = (int)ReadUInt32LE(zipBytes, pos + 20);
-                int uncompSize = (int)ReadUInt32LE(zipBytes, pos + 24);
-                int fnLen = ReadUInt16LE(zipBytes, pos + 28);
-                int extraLen = ReadUInt16LE(zipBytes, pos + 30);
-                int commentLen = ReadUInt16LE(zipBytes, pos + 32);
-                int lho = (int)ReadUInt32LE(zipBytes, pos + 42);
-
-                string entryName = Encoding.UTF8.GetString(zipBytes, pos + 46, fnLen);
-                pos += 46 + fnLen + extraLen + commentLen;
-
-                string normName = entryName.Replace('\\', '/').TrimStart('/');
-                if (string.IsNullOrEmpty(normName) || normName.EndsWith("/"))
-                    continue;
-
-                // Flatten Thunderstore BepInEx/plugins/ nesting into the target mod folder
-                if (normName.StartsWith("BepInEx/plugins/", StringComparison.OrdinalIgnoreCase))
-                    normName = normName.Substring("BepInEx/plugins/".Length);
-                else if (normName.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase))
-                    normName = normName.Substring("plugins/".Length);
-
-                normName = normName.TrimStart('/');
-                if (string.IsNullOrEmpty(normName) || normName.Contains(".."))
-                    continue;
-
-                if (lho + 30 > zipBytes.Length) continue;
-                int lFnLen = ReadUInt16LE(zipBytes, lho + 26);
-                int lExtraLen = ReadUInt16LE(zipBytes, lho + 28);
-                int dataStart = lho + 30 + lFnLen + lExtraLen;
-                if (dataStart + compSize > zipBytes.Length) continue;
-
-                string outPath = Path.Combine(targetDir, normName.Replace('/', Path.DirectorySeparatorChar));
-                string parentDir = Path.GetDirectoryName(outPath);
-                if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
-                    Directory.CreateDirectory(parentDir);
-
-                if (uncompSize == 0 || compSize == 0)
+                for (int idx = 0; idx < totalEntries; idx++)
                 {
-                    File.WriteAllBytes(outPath, Array.Empty<byte>());
-                    continue;
-                }
+                    if (pos + 46 > zipBytes.Length) break;
+                    uint sig = ReadUInt32LE(zipBytes, pos);
+                    if (sig != 0x02014B50u) break;
 
-                if (method == 0)
-                {
-                    byte[] raw = new byte[compSize];
-                    Buffer.BlockCopy(zipBytes, dataStart, raw, 0, compSize);
-                    File.WriteAllBytes(outPath, raw);
-                }
-                else if (method == 8)
-                {
-                    // Wrap raw deflate stream in RFC 1952 GZip header + CRC32/ISIZE trailer for GZipStream
-                    byte[] gzWrapped = new byte[10 + compSize + 8];
-                    gzWrapped[0] = 0x1F;
-                    gzWrapped[1] = 0x8B;
-                    gzWrapped[2] = 0x08;
-                    Buffer.BlockCopy(zipBytes, dataStart, gzWrapped, 10, compSize);
-                    WriteUInt32LE(gzWrapped, 10 + compSize, crc32);
-                    WriteUInt32LE(gzWrapped, 10 + compSize + 4, (uint)uncompSize);
+                    int method = ReadUInt16LE(zipBytes, pos + 10);
+                    uint crc32 = ReadUInt32LE(zipBytes, pos + 16);
+                    long compSizeLong = ReadUInt32LE(zipBytes, pos + 20);
+                    long uncompSizeLong = ReadUInt32LE(zipBytes, pos + 24);
+                    int fnLen = ReadUInt16LE(zipBytes, pos + 28);
+                    int extraLen = ReadUInt16LE(zipBytes, pos + 30);
+                    int commentLen = ReadUInt16LE(zipBytes, pos + 32);
+                    int lho = (int)ReadUInt32LE(zipBytes, pos + 42);
 
-                    using (var msIn = new MemoryStream(gzWrapped, writable: false))
-                    using (var gz = new GZipStream(msIn, CompressionMode.Decompress))
-                    using (var fsOut = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    if (pos + 46 + fnLen > zipBytes.Length) break;
+                    string entryName = Encoding.UTF8.GetString(zipBytes, pos + 46, fnLen);
+                    pos += 46 + fnLen + extraLen + commentLen;
+
+                    string normName = entryName.Replace('\\', '/').TrimStart('/');
+                    if (string.IsNullOrEmpty(normName) || normName.EndsWith("/"))
+                        continue;
+
+                    // Flatten Thunderstore BepInEx/plugins/ nesting into the target mod folder
+                    if (normName.StartsWith("BepInEx/plugins/", StringComparison.OrdinalIgnoreCase))
+                        normName = normName.Substring("BepInEx/plugins/".Length);
+                    else if (normName.StartsWith("plugins/", StringComparison.OrdinalIgnoreCase))
+                        normName = normName.Substring("plugins/".Length);
+
+                    normName = normName.TrimStart('/');
+                    if (string.IsNullOrEmpty(normName) || normName.IndexOf(':') >= 0)
+                        continue;
+
+                    // Validate path segments so traversal ("..") is blocked without rejecting valid filenames like "foo..dll"
+                    bool hasTraversal = false;
+                    string[] segments = normName.Split('/');
+                    for (int si = 0; si < segments.Length; si++)
                     {
-                        gz.CopyTo(fsOut);
+                        if (segments[si] == "..")
+                        {
+                            hasTraversal = true;
+                            break;
+                        }
+                    }
+                    if (hasTraversal) continue;
+
+                    if (compSizeLong < 0 || uncompSizeLong < 0 || compSizeLong > zipBytes.Length ||
+                        totalExtractedBytes + uncompSizeLong > MaxTotalExtractedBytes)
+                    {
+                        throw new InvalidDataException($"ZIP archive exceeds maximum allowed extraction size ({MaxTotalExtractedBytes / (1024 * 1024)} MB).");
+                    }
+
+                    int compSize = (int)compSizeLong;
+                    int uncompSize = (int)uncompSizeLong;
+
+                    if (lho < 0 || lho + 30 > zipBytes.Length) continue;
+                    int lFnLen = ReadUInt16LE(zipBytes, lho + 26);
+                    int lExtraLen = ReadUInt16LE(zipBytes, lho + 28);
+                    int dataStart = lho + 30 + lFnLen + lExtraLen;
+                    if (dataStart < 0 || dataStart + compSize > zipBytes.Length) continue;
+
+                    string outPath = Path.Combine(stagingDir, normName.Replace('/', Path.DirectorySeparatorChar));
+                    string parentDir = Path.GetDirectoryName(outPath);
+                    if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
+                        Directory.CreateDirectory(parentDir);
+
+                    if (uncompSize == 0 || compSize == 0)
+                    {
+                        File.WriteAllBytes(outPath, Array.Empty<byte>());
+                        continue;
+                    }
+
+                    if (method == 0)
+                    {
+                        totalExtractedBytes += compSize;
+                        if (totalExtractedBytes > MaxTotalExtractedBytes)
+                            throw new InvalidDataException("ZIP extraction exceeded safety size limit.");
+                        byte[] raw = new byte[compSize];
+                        Buffer.BlockCopy(zipBytes, dataStart, raw, 0, compSize);
+                        File.WriteAllBytes(outPath, raw);
+                    }
+                    else if (method == 8)
+                    {
+                        // Wrap raw deflate stream in RFC 1952 GZip header + CRC32/ISIZE trailer for GZipStream
+                        byte[] gzWrapped = new byte[10 + compSize + 8];
+                        gzWrapped[0] = 0x1F;
+                        gzWrapped[1] = 0x8B;
+                        gzWrapped[2] = 0x08;
+                        Buffer.BlockCopy(zipBytes, dataStart, gzWrapped, 10, compSize);
+                        WriteUInt32LE(gzWrapped, 10 + compSize, crc32);
+                        WriteUInt32LE(gzWrapped, 10 + compSize + 4, (uint)uncompSize);
+
+                        using (var msIn = new MemoryStream(gzWrapped, writable: false))
+                        using (var gz = new GZipStream(msIn, CompressionMode.Decompress))
+                        using (var fsOut = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                        {
+                            int read;
+                            while ((read = gz.Read(copyBuf, 0, copyBuf.Length)) > 0)
+                            {
+                                totalExtractedBytes += read;
+                                if (totalExtractedBytes > MaxTotalExtractedBytes)
+                                    throw new InvalidDataException("ZIP extraction exceeded safety size limit.");
+                                fsOut.Write(copyBuf, 0, read);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        throw new NotSupportedException($"Unsupported ZIP compression method: {method}");
                     }
                 }
-                else
+
+                // Commit staged files into targetDir only after full archive extraction succeeded
+                if (!Directory.Exists(targetDir))
+                    Directory.CreateDirectory(targetDir);
+                foreach (string stagedFile in Directory.GetFiles(stagingDir, "*", SearchOption.AllDirectories))
                 {
-                    throw new NotSupportedException($"Unsupported ZIP compression method: {method}");
+                    string rel = stagedFile.Substring(stagingDir.Length).TrimStart('/', '\\');
+                    string destFile = Path.Combine(targetDir, rel);
+                    string destParent = Path.GetDirectoryName(destFile);
+                    if (!string.IsNullOrEmpty(destParent) && !Directory.Exists(destParent))
+                        Directory.CreateDirectory(destParent);
+                    if (File.Exists(destFile))
+                        File.Delete(destFile);
+                    File.Move(stagedFile, destFile);
                 }
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(stagingDir))
+                        Directory.Delete(stagingDir, true);
+                }
+                catch { }
             }
         }
 
@@ -3868,7 +3965,7 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.64";
+        public const string CurrentVersionText = "2.9.8.65";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
         private static string AppendCacheBuster(string url)
@@ -4408,6 +4505,7 @@ namespace SilksongMobileAPI
             }
 
             // Fetch latest plugin.json so the local manifest version stays synchronized with IRIS.dll
+            // and verify SHA-256 integrity before touching the installed binary when Sha256 is published.
             string manifestJson = null;
             using (UnityWebRequest mReq = UnityWebRequest.Get(AppendCacheBuster(manifestUrl)))
             {
@@ -4418,6 +4516,31 @@ namespace SilksongMobileAPI
                 {
                     string txt = mReq.downloadHandler.text ?? "";
                     if (txt.Contains("\"EntryDLL\"")) manifestJson = txt;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(manifestJson))
+            {
+                var shaMatch = System.Text.RegularExpressions.Regex.Match(manifestJson, "\"Sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
+                if (shaMatch.Success)
+                {
+                    string expectedSha = shaMatch.Groups[1].Value;
+                    string actualSha;
+                    using (var sha256 = System.Security.Cryptography.SHA256.Create())
+                    {
+                        byte[] hashBytes = sha256.ComputeHash(dllBytes);
+                        actualSha = BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
+                    }
+                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    {
+                        StatusMessage = "Update aborted: IRIS.dll SHA-256 checksum mismatch.";
+                        ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
+                        SilksongMobileAPIPlugin.LogDiagnosticWarn($"[RemoteUpdater] SHA-256 mismatch! Expected {expectedSha}, got {actualSha}.");
+                        IsDownloading = false;
+                        try { onDone?.Invoke(); } catch { }
+                        yield break;
+                    }
+                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[RemoteUpdater] Verified IRIS.dll SHA-256 ({actualSha.Substring(0, 12)}...).");
                 }
             }
 

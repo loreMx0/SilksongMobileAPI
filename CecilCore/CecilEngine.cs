@@ -120,16 +120,19 @@ namespace SilksongMobileAPI.CecilCore
             return false;
         }
 
+        // Auto-derived per-build cache folder name using CecilEngine's ModuleVersionId so cache version drift cannot occur.
+        private static readonly string CacheFolderName =
+            ".cecil_cache_" + typeof(CecilEngine).Module.ModuleVersionId.ToString("N").Substring(0, 8);
+
         /// <summary>
-        /// Computes a 64-bit FNV-1a digest over <paramref name="data"/> (sampling every 4th byte for buffers
-        /// larger than 256 KB and folding in exact byte length) to key rewritten disk cache entries.
+        /// Computes a full-byte 64-bit FNV-1a digest over <paramref name="data"/> (folding in exact byte length)
+        /// to key and verify rewritten disk cache entries without sampling gaps.
         /// </summary>
         private static ulong ComputeFnv1a64(byte[] data)
         {
             ulong hash = 14695981039346656037UL;
             if (data == null) return hash;
-            int step = data.Length > 262144 ? 4 : 1;
-            for (int i = 0; i < data.Length; i += step)
+            for (int i = 0; i < data.Length; i++)
             {
                 hash ^= data[i];
                 hash *= 1099511628211UL;
@@ -139,10 +142,20 @@ namespace SilksongMobileAPI.CecilCore
             return hash;
         }
 
+        private static void WriteBytesAtomic(string targetPath, byte[] data)
+        {
+            string tmpPath = targetPath + ".tmp";
+            File.WriteAllBytes(tmpPath, data);
+            if (File.Exists(targetPath))
+                File.Delete(targetPath);
+            File.Move(tmpPath, targetPath);
+        }
+
         /// <summary>
-        /// Attempts to restore a previously rewritten PC mod assembly from disk cache (<c>.rewritten.bin</c>),
-        /// loading any companion <c>.shim.bin</c> auto-shim assembly, registering cached <c>.res.bin</c> embedded
-        /// resources, and recording any <c>*_MobileRt</c> runtime rename before returning the cached bytes.
+        /// Attempts to restore a previously rewritten PC mod assembly from disk cache (<c>.rewritten.bin</c>)
+        /// after verifying its <c>.rewritten.fnv</c> integrity digest, then loading any companion <c>.shim.bin</c>
+        /// auto-shim assembly, registering cached <c>.res.bin</c> embedded resources, and recording any
+        /// <c>*_MobileRt</c> runtime rename before returning the cached bytes.
         /// </summary>
         private static bool TryLoadFromCecilDiskCache(
             string cachePrefix,
@@ -151,10 +164,23 @@ namespace SilksongMobileAPI.CecilCore
             out byte[] cachedRewrittenBytes)
         {
             cachedRewrittenBytes = null;
+            string mainPath = cachePrefix + ".rewritten.bin";
+            string hashPath = cachePrefix + ".rewritten.fnv";
             try
             {
-                string mainPath = cachePrefix + ".rewritten.bin";
-                if (!File.Exists(mainPath)) return false;
+                if (!File.Exists(mainPath) || !File.Exists(hashPath)) return false;
+
+                string expectedFnv = File.ReadAllText(hashPath, Encoding.ASCII).Trim();
+                byte[] candidateBytes = File.ReadAllBytes(mainPath);
+                if (candidateBytes == null || candidateBytes.Length <= 64 ||
+                    string.IsNullOrEmpty(expectedFnv) ||
+                    !string.Equals(ComputeFnv1a64(candidateBytes).ToString("X16"), expectedFnv, StringComparison.OrdinalIgnoreCase))
+                {
+                    LogWarn($"[PCMod:{shortModName}] Corrupt or truncated disk cache detected; purging and rebuilding via live Cecil rewrite.");
+                    try { File.Delete(mainPath); } catch { }
+                    try { File.Delete(hashPath); } catch { }
+                    return false;
+                }
 
                 // Load companion AutoShims assembly first so rewritten type references resolve on Assembly.Load
                 string shimPath = cachePrefix + ".shim.bin";
@@ -200,25 +226,25 @@ namespace SilksongMobileAPI.CecilCore
                     }
                 }
 
-                cachedRewrittenBytes = File.ReadAllBytes(mainPath);
-                if (cachedRewrittenBytes != null && cachedRewrittenBytes.Length > 64)
-                {
-                    LogInfo($"[PCMod:{shortModName}] Loaded Cecil-rewritten assembly from disk cache ({cachedRewrittenBytes.Length} bytes).");
-                    return true;
-                }
+                cachedRewrittenBytes = candidateBytes;
+                LogInfo($"[PCMod:{shortModName}] Loaded Cecil-rewritten assembly from disk cache ({cachedRewrittenBytes.Length} bytes).");
+                return true;
             }
             catch (Exception ex)
             {
                 // Fall back cleanly to a fresh Cecil rewrite if any cache file is missing or corrupt
                 LogWarn($"[PCMod:{shortModName}] Disk cache read notice (falling back to live Cecil rewrite): {ex.Message}");
+                try { if (File.Exists(mainPath)) File.Delete(mainPath); } catch { }
+                try { if (File.Exists(hashPath)) File.Delete(hashPath); } catch { }
             }
             cachedRewrittenBytes = null;
             return false;
         }
 
         /// <summary>
-        /// Persists the rewritten assembly (<c>.rewritten.bin</c>) along with any generated auto-shim assembly
-        /// (<c>.shim.bin</c>) and extracted embedded resources (<c>.res.bin</c>) into the disk cache directory.
+        /// Atomically persists the rewritten assembly (<c>.rewritten.bin</c>) along with its integrity digest
+        /// (<c>.rewritten.fnv</c>), any generated auto-shim assembly (<c>.shim.bin</c>), and extracted embedded
+        /// resources (<c>.res.bin</c>) into the disk cache directory.
         /// </summary>
         private static void SaveToCecilDiskCache(
             string cacheDir,
@@ -237,13 +263,15 @@ namespace SilksongMobileAPI.CecilCore
 
                 if (shimBytes != null && shimBytes.Length > 0)
                 {
-                    File.WriteAllBytes(cachePrefix + ".shim.bin", shimBytes);
+                    WriteBytesAtomic(cachePrefix + ".shim.bin", shimBytes);
                 }
 
                 if (extractedResources != null && extractedResources.Count > 0)
                 {
-                    // Serialize embedded resources as UTF-8 key + length-prefixed byte payload pairs
-                    using (var fs = new FileStream(cachePrefix + ".res.bin", FileMode.Create, FileAccess.Write, FileShare.None))
+                    // Serialize embedded resources as UTF-8 key + length-prefixed byte payload pairs via atomic .tmp rename
+                    string resPath = cachePrefix + ".res.bin";
+                    string resTmp = resPath + ".tmp";
+                    using (var fs = new FileStream(resTmp, FileMode.Create, FileAccess.Write, FileShare.None))
                     using (var bw = new BinaryWriter(fs, Encoding.UTF8))
                     {
                         bw.Write(modName ?? "");
@@ -256,9 +284,14 @@ namespace SilksongMobileAPI.CecilCore
                             bw.Write(val);
                         }
                     }
+                    if (File.Exists(resPath))
+                        File.Delete(resPath);
+                    File.Move(resTmp, resPath);
                 }
 
-                File.WriteAllBytes(cachePrefix + ".rewritten.bin", rewrittenBytes);
+                WriteBytesAtomic(cachePrefix + ".rewritten.bin", rewrittenBytes);
+                string fnvHex = ComputeFnv1a64(rewrittenBytes).ToString("X16");
+                WriteBytesAtomic(cachePrefix + ".rewritten.fnv", Encoding.ASCII.GetBytes(fnvHex));
             }
             catch (Exception ex)
             {
@@ -295,13 +328,13 @@ namespace SilksongMobileAPI.CecilCore
                             // Prune stale .cecil_cache_* directories from previous IRIS builds
                             foreach (var oldP in Directory.GetDirectories(parentDir, ".cecil_cache_*"))
                             {
-                                if (string.Equals(Path.GetFileName(oldP), ".cecil_cache_v29864", StringComparison.Ordinal)) continue;
+                                if (string.Equals(Path.GetFileName(oldP), CacheFolderName, StringComparison.Ordinal)) continue;
                                 try { Directory.Delete(oldP, true); } catch { }
                             }
                         }
                         catch { }
-                        // Key cache by filename, byte length, 64-bit FNV-1a digest, and rt/std load mode
-                        cacheDir = Path.Combine(parentDir, ".cecil_cache_v29864");
+                        // Key cache by filename, byte length, full-byte 64-bit FNV-1a digest, and rt/std load mode
+                        cacheDir = Path.Combine(parentDir, CacheFolderName);
                         ulong fnv = ComputeFnv1a64(rawBytes);
                         string modeTag = preAlreadyLoaded ? "rt" : "std";
                         cachePrefix = Path.Combine(cacheDir, $"{shortFileName}_{rawBytes.Length}_{fnv:X16}_{modeTag}");

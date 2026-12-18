@@ -1,5 +1,20 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.65] - 2026-12-18
+
+### Added & Hardened
+- **Pre-DLC Thunderstore Version Lock (`InGameModMenu`)**:
+  - Locked Thunderstore catalog resolution to versions published strictly before the *Sea of Sorrow* DLC release (`2026-12-11T15:00:00Z`) so pre-DLC modded Android APK users automatically install the last pre-DLC version of mods and dependencies instead of DLC-updated builds.
+- **Low-End Phone Cache Integrity & Atomic Writes (`CecilEngine`, `EmbeddedPayloads`)**:
+  - Switched `.shim.bin`, `.res.bin`, and `.rewritten.bin` writes to atomic `.tmp` + `File.Move` and added a `.rewritten.fnv` full-byte FNV-1a integrity digest verified before loading cached bytecode (purging and rebuilding cleanly if truncated by an Android OOM kill).
+  - Removed 4-byte sampling on >256 KB DLLs in `ComputeFnv1a64` and auto-derived the cache folder name from `CecilEngine`'s `ModuleVersionId` (`.cecil_cache_<mvid>`) to eliminate cache version drift.
+- **OTA SHA-256 Verification & Safe Atomic ZIP Extraction (`InGameModMenu`, `00_IRIS/plugin.json`)**:
+  - Added `"Sha256"` digest verification in `IrisRemoteUpdater.CoDownloadAndApplyUpdate` before replacing `IRIS.dll`.
+  - Updated `ExtractZipBytesSafe` to extract into a temporary staging folder before committing, enforce a 512 MB uncompressed size cap, and validate `..` path segments without rejecting legitimate filenames like `foo..dll`.
+- **Diagnostics & Docs (`PrecompiledHookPool`, `README.md`)**:
+  - Added a one-shot warning log when any precompiled Harmony hook pool bucket is exhausted.
+  - Updated `README.md` with accurate runtime-patching wording, `.cecil_cache_<mvid>` reference, and Mono.Cecil (MIT) license attribution.
+
 ## [v2.9.8.64] - 2026-12-18
 
 ### Changed & Cleaned Up
