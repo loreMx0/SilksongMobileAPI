@@ -1,5 +1,10 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.77] - 2026-12-18
+
+### Fixed
+- **IL2CPP + HybridCLR `RuntimeType.IsGenericTypeDefinition` Native `SIGSEGV` (`RuntimeHybridCLRAdapterBuilder`, `HarmonyBridge`)**: Traced `#00 pc 0x04046ec0` (`il2cpp::vm::Class::IsGeneric(0x0)`) ← `#01 pc 0x031e5440` (`0x062d9f64` → `0x062efe88` → `0x0311ff24`) in `libil2cpp.so` to `System.RuntimeType.get_IsGenericTypeDefinition()` calling `il2cpp::vm::Class::FromIl2CppType(type, true)` (returning `NULL` for unresolved/open HybridCLR generic instantiations, generic-param arrays, pointers, or function pointers) and tail-calling `Class::IsGeneric(NULL)` without a null check. Added pure-managed 64-bit `Il2CppType*` / `Il2CppGenericClass*` pre-validation (`IsSafeIl2CppTypePointer`) and reordered `IsValidRuntimeTypeForAssignable` so `IsGenericParameter`, `IsByRef`/`IsPointer`, `Il2CppType*` layout checks, and `HasElementType` run strictly before `IsGenericTypeDefinition` / `ContainsGenericParameters`. Added diagnostic `[TypeGuard]` logging if `FieldGetValueSafe`/`FieldSetValueSafe` blocks an unsafe `DeclaringType`.
+
 ## [v2.9.8.74] - 2026-12-18
 
 ### Fixed

@@ -1179,6 +1179,34 @@ namespace SilksongMobileAPI
             }
         }
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, byte> _loggedUnsafeFieldDeclTypes
+            = new System.Collections.Concurrent.ConcurrentDictionary<IntPtr, byte>();
+        private static int _unsafeFieldDeclFlushCount;
+
+        private static void EnsureSafeFieldDeclaringType(FieldInfo field, string site)
+        {
+            Type declType = field.DeclaringType;
+            if (declType == null) return;
+            // IsSafeRuntimeType checks Il2CppType* layout, caches verified-safe handles in a bounded dictionary,
+            // and guarantees !IsGenericTypeDefinition && !ContainsGenericParameters.
+            if (RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(declType, out string declReason))
+                return;
+
+            IntPtr handle = IntPtr.Zero;
+            try { handle = declType.TypeHandle.Value; } catch { }
+            bool shouldLog = handle != IntPtr.Zero
+                ? (_loggedUnsafeFieldDeclTypes.Count < 32 && _loggedUnsafeFieldDeclTypes.TryAdd(handle, 1))
+                : (_unsafeFieldDeclFlushCount < 4);
+            if (shouldLog)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn(
+                    $"[TypeGuard] Blocked {site} on field '{field.Name}' (decl='{declType.FullName ?? declType.Name}', reason={declReason ?? "unsafe"}).");
+                if (System.Threading.Interlocked.Increment(ref _unsafeFieldDeclFlushCount) <= 4)
+                    SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
+            }
+            throw new InvalidOperationException("Late bound operations cannot be performed on fields with types for which Type.ContainsGenericParameters is true.");
+        }
+
         /// <summary>
         /// IL2CPP/HybridCLR-safe shim for <c>FieldInfo.GetValue(object)</c> rewritten from PC mods.
         /// Bypasses AOT <c>MonoField.GetValue</c>'s native <c>DeclaringType.IsAssignableFrom(obj.GetType())</c> call
@@ -1202,9 +1230,7 @@ namespace SilksongMobileAPI
                     return Enum.ToObject(ft, raw);
                 return raw;
             }
-            Type declType = field.DeclaringType;
-            if (declType != null && (!RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(declType) || declType.ContainsGenericParameters))
-                throw new InvalidOperationException("Late bound operations cannot be performed on fields with types for which Type.ContainsGenericParameters is true.");
+            EnsureSafeFieldDeclaringType(field, "FieldGetValueSafe");
 
             EnsureMonoFieldInternals(field);
             if (_monoFieldGetValueInternal != null && IsTypeOrDerivedFrom(field.GetType(), _monoFieldGetValueInternal.DeclaringType) && field.FieldHandle.Value != IntPtr.Zero)
@@ -1238,9 +1264,7 @@ namespace SilksongMobileAPI
             }
             if (field.IsLiteral)
                 throw new FieldAccessException("Cannot set a constant field");
-            Type declType = field.DeclaringType;
-            if (declType != null && (!RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(declType) || declType.ContainsGenericParameters))
-                throw new InvalidOperationException("Late bound operations cannot be performed on fields with types for which Type.ContainsGenericParameters is true.");
+            EnsureSafeFieldDeclaringType(field, "FieldSetValueSafe");
 
             EnsureMonoFieldInternals(field);
             if (_monoFieldSetValueInternal != null && IsTypeOrDerivedFrom(field.GetType(), _monoFieldSetValueInternal.DeclaringType) && field.FieldHandle.Value != IntPtr.Zero)

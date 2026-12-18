@@ -1,16 +1,16 @@
 {
-  "Name": "IRIS v2.9.8.71",
+  "Name": "IRIS v2.9.8.77",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "aa220df553d16a9a3e21e5b7bbc7b75df95a1c02979140d737d33854ad5ee9a2",
-  "Version": "2.9.8.71",
+  "Sha256": "fe27020f0590b71d51dddef723fd7ccae90bf19661809e4d3922dd1480beaaff",
+  "Version": "2.9.8.77",
   "Highlights": [
-    "Added IL2CPP-safe Type.IsAssignableFrom guard to prevent post-cutscene SIGSEGV crashes",
-    "Auto-flushed shader repair diagnostics for HK1 scenes",
-    "Fixed black boxes and broken cloud/background graphics in Godseeker cutscenes",
-    "Godseeker dialogue text is now clearly visible against the golden background",
+    "Fixed IL2CPP + HybridCLR native SIGSEGV in RuntimeType.IsGenericTypeDefinition on open/unresolved generic types",
+    "Added 64-bit Il2CppType/Il2CppGenericClass layout pre-validation before generic type checks",
+    "Added diagnostic TypeGuard logging for blocked FieldGetValueSafe/FieldSetValueSafe types",
+    "Fixed HK1 Godhome cutscene particle shader rebinding",
     "Fixed Pantheon doors not loading on brand-new Godseeker saves"
   ]
 }
