@@ -1,8 +1,16 @@
 {
   "Name": "IRIS v2.9.8.66",
-  "Description": "IRIS — Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
+  "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "5222c547fa48493bb3d1d43f3c07c8164c2dcce99d68beee716aa25920e42e85"
+  "Sha256": "b88c593b064032bfe7dafb40c5aa4bc61a28627b66c13c93d9a85084483160e0",
+  "Version": "2.9.8.67",
+  "Highlights": [
+    "Fixed Godseeker cutscene dialogue text and lag",
+    "Update notes now appear one by one while IRIS updates",
+    "Fixed Pantheon doors not loading on brand-new Godseeker saves",
+    "Added support for MerchantStacker, Modlist, Hold to Skip, and more PC mods",
+    "Faster and safer mod caching on Android phones"
+  ]
 }

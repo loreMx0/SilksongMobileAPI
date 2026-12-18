@@ -3965,7 +3965,7 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.66";
+        public const string CurrentVersionText = "2.9.8.67";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
         private static string AppendCacheBuster(string url)
@@ -4110,6 +4110,7 @@ namespace SilksongMobileAPI
                 if (req.result == UnityWebRequest.Result.Success && req.downloadHandler != null)
                 {
                     string json = req.downloadHandler.text ?? "";
+                    ParseManifestHighlights(json);
                     string nameVal = ExtractJsonNameField(json);
                     if (TryParseVersionString(nameVal, out Version remoteVer, out string remoteClean) &&
                         TryParseVersionString(CurrentVersionText, out Version localVer, out _))
@@ -4178,6 +4179,70 @@ namespace SilksongMobileAPI
         private static UnityEngine.UI.Text _updatingDetailText;
         private static UnityEngine.UI.Image _updatingFillImg;
         private static GameObject _updatingCloseBtnGo;
+        private static GameObject _updatingHighlightBoxGo;
+        private static UnityEngine.UI.Text _updatingHighlightHeaderText;
+        private static UnityEngine.UI.Text _updatingHighlightText;
+        private static Coroutine _updatingHighlightCoroutine;
+        private static int _highlightsVersion;
+
+        private static readonly string[] DefaultUpdateHighlights = new string[]
+        {
+            "Fixed Godseeker cutscene dialogue text and stuttering",
+            "Fixed Pantheon doors failing to load on brand-new Godseeker saves",
+            "Added support for MerchantStacker, Modlist, Hold to Skip, and more PC mods",
+            "Faster and safer mod caching on Android phones",
+            "Live update notes now cycle right here while IRIS updates"
+        };
+        private static string[] _remoteHighlights = DefaultUpdateHighlights;
+
+        private static void ParseManifestHighlights(string manifestJson)
+        {
+            if (string.IsNullOrEmpty(manifestJson)) return;
+            try
+            {
+                var jo = Newtonsoft.Json.Linq.JObject.Parse(manifestJson);
+                var arr = jo?["Highlights"] as Newtonsoft.Json.Linq.JArray;
+                if (arr == null || arr.Count == 0) return;
+                var list = new List<string>(Math.Min(arr.Count, 12));
+                for (int i = 0; i < arr.Count && list.Count < 12; i++)
+                {
+                    if (arr[i]?.Type != Newtonsoft.Json.Linq.JTokenType.String) continue;
+                    string item = ((string)arr[i])?.Trim();
+                    if (!string.IsNullOrEmpty(item)) list.Add(item);
+                }
+                if (list.Count > 0)
+                {
+                    _remoteHighlights = list.ToArray();
+                    _highlightsVersion++;
+                }
+            }
+            catch { }
+        }
+
+        private static IEnumerator CoRotateUpdateHighlights()
+        {
+            int idx = 0;
+            int seenVersion = _highlightsVersion;
+            while (_updatingOverlayGo != null)
+            {
+                if (seenVersion != _highlightsVersion)
+                {
+                    seenVersion = _highlightsVersion;
+                    idx = 0;
+                }
+                var items = (_remoteHighlights != null && _remoteHighlights.Length > 0)
+                    ? _remoteHighlights
+                    : DefaultUpdateHighlights;
+                if (idx >= items.Length) idx = 0;
+                if (_updatingHighlightHeaderText != null)
+                    _updatingHighlightHeaderText.text = $"WHAT'S NEW  ({idx + 1} / {items.Length})";
+                if (_updatingHighlightText != null)
+                    _updatingHighlightText.text = items[idx];
+                idx = (idx + 1) % items.Length;
+                yield return new WaitForSecondsRealtime(2.4f);
+            }
+            _updatingHighlightCoroutine = null;
+        }
 
         // Title-screen update notification toast state
         private static GameObject _menuToastGo;
@@ -4338,7 +4403,7 @@ namespace SilksongMobileAPI
                     crt.anchorMin = new Vector2(0.5f, 0.5f);
                     crt.anchorMax = new Vector2(0.5f, 0.5f);
                     crt.pivot = new Vector2(0.5f, 0.5f);
-                    crt.sizeDelta = new Vector2(960f, 360f);
+                    crt.sizeDelta = new Vector2(980f, 456f);
                     cardGo.GetComponent<UnityEngine.UI.Image>().color = new Color(0.09f, 0.08f, 0.13f, 0.98f);
 
                     var font = HarmonyBridge.GetFallbackFont() ?? Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
@@ -4346,8 +4411,8 @@ namespace SilksongMobileAPI
                     var tGo = new GameObject("Title", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Text));
                     tGo.transform.SetParent(cardGo.transform, false);
                     var trt = tGo.GetComponent<RectTransform>();
-                    trt.anchoredPosition = new Vector2(0f, 105f);
-                    trt.sizeDelta = new Vector2(880f, 64f);
+                    trt.anchoredPosition = new Vector2(0f, 158f);
+                    trt.sizeDelta = new Vector2(900f, 58f);
                     _updatingTitleText = tGo.GetComponent<UnityEngine.UI.Text>();
                     _updatingTitleText.font = font;
                     _updatingTitleText.fontSize = 36;
@@ -4357,8 +4422,8 @@ namespace SilksongMobileAPI
                     var dGo = new GameObject("Detail", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Text));
                     dGo.transform.SetParent(cardGo.transform, false);
                     var dtrt = dGo.GetComponent<RectTransform>();
-                    dtrt.anchoredPosition = new Vector2(0f, 28f);
-                    dtrt.sizeDelta = new Vector2(880f, 52f);
+                    dtrt.anchoredPosition = new Vector2(0f, 94f);
+                    dtrt.sizeDelta = new Vector2(900f, 48f);
                     _updatingDetailText = dGo.GetComponent<UnityEngine.UI.Text>();
                     _updatingDetailText.font = font;
                     _updatingDetailText.fontSize = 22;
@@ -4368,8 +4433,8 @@ namespace SilksongMobileAPI
                     var barBgGo = new GameObject("BarBg", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image));
                     barBgGo.transform.SetParent(cardGo.transform, false);
                     var bbrt = barBgGo.GetComponent<RectTransform>();
-                    bbrt.anchoredPosition = new Vector2(0f, -38f);
-                    bbrt.sizeDelta = new Vector2(780f, 28f);
+                    bbrt.anchoredPosition = new Vector2(0f, 36f);
+                    bbrt.sizeDelta = new Vector2(820f, 26f);
                     barBgGo.GetComponent<UnityEngine.UI.Image>().color = new Color(0.18f, 0.18f, 0.24f, 1f);
 
                     var barFillGo = new GameObject("BarFill", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image));
@@ -4383,10 +4448,52 @@ namespace SilksongMobileAPI
                     _updatingFillImg = barFillGo.GetComponent<UnityEngine.UI.Image>();
                     _updatingFillImg.color = new Color(0.95f, 0.65f, 0.18f, 1f);
 
+                    var hlBoxGo = new GameObject("HighlightBox", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image));
+                    _updatingHighlightBoxGo = hlBoxGo;
+                    hlBoxGo.transform.SetParent(cardGo.transform, false);
+                    var hbrt = hlBoxGo.GetComponent<RectTransform>();
+                    hbrt.anchoredPosition = new Vector2(0f, -46f);
+                    hbrt.sizeDelta = new Vector2(820f, 102f);
+                    hlBoxGo.GetComponent<UnityEngine.UI.Image>().color = new Color(0.055f, 0.055f, 0.085f, 0.96f);
+
+                    var hlHdrGo = new GameObject("HighlightHeader", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Text));
+                    hlHdrGo.transform.SetParent(hlBoxGo.transform, false);
+                    var hhrt = hlHdrGo.GetComponent<RectTransform>();
+                    hhrt.anchoredPosition = new Vector2(0f, 30f);
+                    hhrt.sizeDelta = new Vector2(780f, 22f);
+                    _updatingHighlightHeaderText = hlHdrGo.GetComponent<UnityEngine.UI.Text>();
+                    _updatingHighlightHeaderText.font = font;
+                    _updatingHighlightHeaderText.fontSize = 16;
+                    _updatingHighlightHeaderText.fontStyle = FontStyle.Bold;
+                    _updatingHighlightHeaderText.alignment = TextAnchor.MiddleCenter;
+                    _updatingHighlightHeaderText.color = new Color(0.95f, 0.78f, 0.35f, 1f);
+
+                    var hlTxtGo = new GameObject("HighlightText", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Text));
+                    hlTxtGo.transform.SetParent(hlBoxGo.transform, false);
+                    var htrt = hlTxtGo.GetComponent<RectTransform>();
+                    htrt.anchoredPosition = new Vector2(0f, -12f);
+                    htrt.sizeDelta = new Vector2(780f, 56f);
+                    _updatingHighlightText = hlTxtGo.GetComponent<UnityEngine.UI.Text>();
+                    _updatingHighlightText.font = font;
+                    _updatingHighlightText.fontSize = 20;
+                    _updatingHighlightText.alignment = TextAnchor.MiddleCenter;
+                    _updatingHighlightText.color = new Color(0.92f, 0.94f, 0.98f, 1f);
+                    _updatingHighlightText.horizontalOverflow = HorizontalWrapMode.Wrap;
+                    _updatingHighlightText.verticalOverflow = VerticalWrapMode.Truncate;
+
+                    if (SilksongMobileAPIPlugin.Instance != null)
+                    {
+                        if (_updatingHighlightCoroutine != null)
+                        {
+                            try { SilksongMobileAPIPlugin.Instance.StopCoroutine(_updatingHighlightCoroutine); } catch { }
+                        }
+                        _updatingHighlightCoroutine = SilksongMobileAPIPlugin.Instance.StartCoroutine(CoRotateUpdateHighlights());
+                    }
+
                     _updatingCloseBtnGo = new GameObject("CloseUpdateBtn", typeof(RectTransform), typeof(CanvasRenderer), typeof(UnityEngine.UI.Image), typeof(UnityEngine.UI.Button));
                     _updatingCloseBtnGo.transform.SetParent(cardGo.transform, false);
                     var cbrt = _updatingCloseBtnGo.GetComponent<RectTransform>();
-                    cbrt.anchoredPosition = new Vector2(0f, -118f);
+                    cbrt.anchoredPosition = new Vector2(0f, -158f);
                     cbrt.sizeDelta = new Vector2(280f, 54f);
                     _updatingCloseBtnGo.GetComponent<UnityEngine.UI.Image>().color = new Color(0.22f, 0.34f, 0.46f, 0.98f);
                     var cBtn = _updatingCloseBtnGo.GetComponent<UnityEngine.UI.Button>();
@@ -4419,6 +4526,13 @@ namespace SilksongMobileAPI
                     frt.anchorMax = new Vector2(Mathf.Clamp01(progress), 1f);
                 }
                 if (_updatingCloseBtnGo != null) _updatingCloseBtnGo.SetActive(showClose);
+                bool isFailure = showClose && progress < 1f;
+                if (_updatingHighlightBoxGo != null) _updatingHighlightBoxGo.SetActive(!isFailure);
+                if (isFailure && _updatingHighlightCoroutine != null && SilksongMobileAPIPlugin.Instance != null)
+                {
+                    try { SilksongMobileAPIPlugin.Instance.StopCoroutine(_updatingHighlightCoroutine); } catch { }
+                    _updatingHighlightCoroutine = null;
+                }
             }
             catch (Exception ex)
             {
@@ -4440,6 +4554,14 @@ namespace SilksongMobileAPI
                 _updatingDetailText = null;
                 _updatingFillImg = null;
                 _updatingCloseBtnGo = null;
+                _updatingHighlightBoxGo = null;
+                _updatingHighlightHeaderText = null;
+                _updatingHighlightText = null;
+            }
+            if (_updatingHighlightCoroutine != null && SilksongMobileAPIPlugin.Instance != null)
+            {
+                try { SilksongMobileAPIPlugin.Instance.StopCoroutine(_updatingHighlightCoroutine); } catch { }
+                _updatingHighlightCoroutine = null;
             }
         }
 
@@ -4521,6 +4643,7 @@ namespace SilksongMobileAPI
 
             if (!string.IsNullOrEmpty(manifestJson))
             {
+                ParseManifestHighlights(manifestJson);
                 var shaMatch = System.Text.RegularExpressions.Regex.Match(manifestJson, "\"Sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
                 if (shaMatch.Success)
                 {

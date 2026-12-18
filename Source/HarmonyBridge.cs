@@ -3086,7 +3086,12 @@ namespace SilksongMobileAPI
                 foreach (var jf in jsonFiles)
                 {
                     string jfName = Path.GetFileName(jf) ?? "";
-                    if (jfName.Equals("hk_lang.json", StringComparison.OrdinalIgnoreCase) ||
+                    if (jfName.Equals("hk_lang.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        LoadHkCoreLangJson(jf);
+                        continue;
+                    }
+                    if (jfName.Equals("hk_common.json", StringComparison.OrdinalIgnoreCase) ||
                         jfName.Equals("hk_common.json", StringComparison.OrdinalIgnoreCase) ||
                         jfName.Equals("hk_playerdata.json", StringComparison.OrdinalIgnoreCase) ||
                         jfName.Equals("manifest.json", StringComparison.OrdinalIgnoreCase) ||
@@ -4611,10 +4616,157 @@ namespace SilksongMobileAPI
         /// deduplicating work when the sheet reference
         /// and count have not changed.
         /// </summary>
+        private static readonly Dictionary<string, Dictionary<string, string>> _hkLangOverridesBySheet =
+            new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+        private static string _hkLangFilePath;
+        private static string _hkLangLoadedCode;
+        private static MethodInfo _cachedCurrentLangMi;
+        private static bool _currentLangLookupDone;
+        private static int _hkLangVersion;
+        private static int _lastSyncedHkLangVersion = -1;
+
+        private static string GetActiveGameLanguageCode()
+        {
+            if (!_currentLangLookupDone)
+            {
+                _currentLangLookupDone = true;
+                try
+                {
+                    var langType = AccessTools.TypeByName("TeamCherry.Localization.Language") ?? AccessTools.TypeByName("Language");
+                    _cachedCurrentLangMi = langType?.GetMethod("CurrentLanguage", BindingFlags.Static | BindingFlags.Public);
+                }
+                catch { }
+            }
+            try
+            {
+                var curVal = _cachedCurrentLangMi?.Invoke(null, null);
+                if (curVal != null)
+                {
+                    string s = curVal.ToString().ToUpperInvariant();
+                    if (!string.IsNullOrEmpty(s)) return s;
+                }
+            }
+            catch { }
+            return "EN";
+        }
+
+        /// <summary>
+        /// Streams HkCore's nested <c>hk_lang.json</c> (language -&gt; sheet -&gt; key -&gt; value) using
+        /// <see cref="Newtonsoft.Json.JsonTextReader"/> so only the active language + EN fallback are allocated,
+        /// avoiding a 4.8 MB full-DOM heap spike on low-RAM Android devices while eliminating missing-sheet
+        /// (<c>CP3</c>) Unity error spam during Godseeker cutscenes.
+        /// </summary>
+        private static void LoadHkCoreLangJson(string filePath, bool forceReload = false)
+        {
+            if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return;
+            _hkLangFilePath = filePath;
+
+            string activeLang = GetActiveGameLanguageCode();
+            if (!forceReload && string.Equals(_hkLangLoadedCode, activeLang, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _hkLangLoadedCode = activeLang;
+            _hkLangOverridesBySheet.Clear();
+
+            try
+            {
+                int sheetCount = 0;
+                int keyCount = 0;
+
+                using (var sr = new StreamReader(filePath))
+                using (var reader = new Newtonsoft.Json.JsonTextReader(sr))
+                {
+                    if (!reader.Read() || reader.TokenType != Newtonsoft.Json.JsonToken.StartObject)
+                        return;
+
+                    while (reader.Read() && reader.TokenType != Newtonsoft.Json.JsonToken.EndObject)
+                    {
+                        if (reader.TokenType != Newtonsoft.Json.JsonToken.PropertyName) continue;
+                        string langKey = reader.Value as string;
+                        if (!reader.Read()) break;
+
+                        bool isPrimary = string.Equals(langKey, activeLang, StringComparison.OrdinalIgnoreCase);
+                        bool isFallback = !isPrimary && string.Equals(langKey, "EN", StringComparison.OrdinalIgnoreCase);
+
+                        if ((!isPrimary && !isFallback) || reader.TokenType != Newtonsoft.Json.JsonToken.StartObject)
+                        {
+                            reader.Skip();
+                            continue;
+                        }
+
+                        while (reader.Read() && reader.TokenType != Newtonsoft.Json.JsonToken.EndObject)
+                        {
+                            if (reader.TokenType != Newtonsoft.Json.JsonToken.PropertyName) continue;
+                            string sheetName = reader.Value as string;
+                            if (!reader.Read()) break;
+
+                            if (string.IsNullOrEmpty(sheetName) || reader.TokenType != Newtonsoft.Json.JsonToken.StartObject)
+                            {
+                                reader.Skip();
+                                continue;
+                            }
+
+                            if (!_hkLangOverridesBySheet.TryGetValue(sheetName, out var targetDict))
+                            {
+                                targetDict = new Dictionary<string, string>(StringComparer.Ordinal);
+                                _hkLangOverridesBySheet[sheetName] = targetDict;
+                                sheetCount++;
+                            }
+
+                            while (reader.Read() && reader.TokenType != Newtonsoft.Json.JsonToken.EndObject)
+                            {
+                                if (reader.TokenType != Newtonsoft.Json.JsonToken.PropertyName) continue;
+                                string key = reader.Value as string;
+                                if (!reader.Read()) break;
+
+                                if (reader.TokenType == Newtonsoft.Json.JsonToken.StartObject ||
+                                    reader.TokenType == Newtonsoft.Json.JsonToken.StartArray)
+                                {
+                                    reader.Skip();
+                                    continue;
+                                }
+
+                                if (string.IsNullOrEmpty(key) || reader.Value == null) continue;
+                                string val = reader.Value as string ?? reader.Value.ToString();
+
+                                if (isPrimary)
+                                {
+                                    if (!targetDict.ContainsKey(key)) keyCount++;
+                                    targetDict[key] = val;
+                                }
+                                else if (!targetDict.ContainsKey(key))
+                                {
+                                    targetDict[key] = val;
+                                    keyCount++;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (sheetCount > 0)
+                {
+                    _hkLangVersion++;
+                    _lastSyncedEntrySheetsRef = null;
+                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[I18NBridge] Streamed HkCore hk_lang.json ({sheetCount} sheets, {keyCount} keys, lang={activeLang}).");
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[I18NBridge] Failed to load HkCore hk_lang.json: {ex.Message}");
+            }
+        }
+
         public static void SyncModLocalizationIntoGame()
         {
             SeedBuiltinModTranslationsIfNeeded();
-            if (_i18nOverridesBySheet.Count == 0) return;
+            if (!string.IsNullOrEmpty(_hkLangFilePath))
+            {
+                string currentLang = GetActiveGameLanguageCode();
+                if (!string.Equals(_hkLangLoadedCode, currentLang, StringComparison.OrdinalIgnoreCase))
+                    LoadHkCoreLangJson(_hkLangFilePath, forceReload: true);
+            }
+            if (_i18nOverridesBySheet.Count == 0 && _hkLangOverridesBySheet.Count == 0) return;
             try
             {
                 if (!_langFieldResolved)
@@ -4639,16 +4791,40 @@ namespace SilksongMobileAPI
                     if (currentSheets != null)
                     {
                         // Fast exit if Language._currentEntrySheets is the same instance and no new override sheets arrived
-                        if (ReferenceEquals(currentSheets, _lastSyncedEntrySheetsRef) && _lastSyncedSheetCount == _i18nOverridesBySheet.Count)
+                        if (ReferenceEquals(currentSheets, _lastSyncedEntrySheetsRef)
+                            && _lastSyncedSheetCount == _i18nOverridesBySheet.Count
+                            && _lastSyncedHkLangVersion == _hkLangVersion)
                             return;
                         _lastSyncedEntrySheetsRef = currentSheets;
                         _lastSyncedSheetCount = _i18nOverridesBySheet.Count;
+                        _lastSyncedHkLangVersion = _hkLangVersion;
                         // Ensure MainMenu sheet also has StartMultiplayerBtn
                         if (currentSheets.TryGetValue("MainMenu", out var mmSheet) && mmSheet != null && !mmSheet.ContainsKey("StartMultiplayerBtn"))
                         {
                             mmSheet["StartMultiplayerBtn"] = "Start Multiplayer";
                         }
                         int injectedSheets = 0;
+                        foreach (var hkKv in _hkLangOverridesBySheet)
+                        {
+                            string sheetName = hkKv.Key;
+                            var hkEntries = hkKv.Value;
+                            if (string.IsNullOrEmpty(sheetName) || hkEntries == null || hkEntries.Count == 0) continue;
+
+                            if (!currentSheets.TryGetValue(sheetName, out var gameSheet) || gameSheet == null)
+                            {
+                                currentSheets[sheetName] = new Dictionary<string, string>(hkEntries, StringComparer.Ordinal);
+                                injectedSheets++;
+                            }
+                            else
+                            {
+                                foreach (var entry in hkEntries)
+                                {
+                                    if (!gameSheet.ContainsKey(entry.Key))
+                                        gameSheet[entry.Key] = entry.Value;
+                                }
+                            }
+                        }
+
                         foreach (var kv in _i18nOverridesBySheet)
                         {
                             string sheetName = kv.Key;

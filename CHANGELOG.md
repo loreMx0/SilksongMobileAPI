@@ -1,5 +1,13 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.67] - 2026-12-18
+
+### Added
+- **OTA Update Screen Changelog Feed (`InGameModMenu`)**: Added a rotating `WHAT'S NEW (1 / N)` card to the IRIS OTA update loading screen that cycles through plain-English `Highlights` from `00_IRIS/plugin.json` every `2.4s`, resets cleanly when fresh manifest notes arrive, and hides automatically on update failure.
+
+### Fixed
+- **Godseeker Cutscene Dialogue & Lag (`HarmonyBridge`)**: Streamed `HkCore/hk_lang.json` via `Newtonsoft.Json.JsonTextReader` (loading only the active language + `EN` fallback to avoid a 40–60 MB startup heap spike) and injected missing sheets (`CP3`, etc.) into `TeamCherry.Localization.Language._currentEntrySheets` with automatic reload on `Language.DoSwitch`, fixing broken cutscene text and stack-trace stutter without overwriting vanilla Silksong text.
+
 ## [v2.9.8.66] - 2026-12-18
 
 ### Fixed
