@@ -1198,13 +1198,12 @@ namespace SilksongMobileAPI
             lock (_loggedUnsafeFieldDeclTypes) { underCap = _loggedUnsafeFieldDeclTypes.Count < 32; }
             if (underCap)
             {
-                if (declReason != "InvalidTypeHandle" && declReason != "InvalidTypeData")
-                {
-                    try { declKey = declType.FullName ?? declType.Name ?? "unknown"; } catch { }
-                }
+                // NEVER call declType.FullName / Name after IsSafeRuntimeType returned false:
+                // RuntimeType.get_FullName calls Class::IsGeneric(NULL) (SIGSEGV) on invalid Il2CppType*.
+                declKey = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(declType, isSafe: false);
                 lock (_loggedUnsafeFieldDeclTypes)
                 {
-                    if (_loggedUnsafeFieldDeclTypes.Count < 32 && _loggedUnsafeFieldDeclTypes.Add(declKey))
+                    if (_loggedUnsafeFieldDeclTypes.Count < 32 && _loggedUnsafeFieldDeclTypes.Add(declKey + "|" + (declReason ?? "")))
                     {
                         shouldLog = true;
                         if (_unsafeFieldDeclFlushCount < 4)

@@ -2521,6 +2521,25 @@ namespace SilksongMobileAPI
             return IsValidRuntimeTypeForAssignable(t, out reason);
         }
 
+        internal static string SafeTypeLabel(Type t, bool isSafe)
+        {
+            if (t == null) return "null";
+            if (isSafe)
+            {
+                try { return t.FullName ?? t.Name ?? "<type>"; } catch { }
+            }
+            // NEVER call FullName / Name / ToString on a Type that failed IsValidRuntimeTypeForAssignable:
+            // RuntimeType.get_FullName calls FormatTypeName -> IsGenericType -> Class::IsGeneric(NULL) (SIGSEGV).
+            try
+            {
+                IntPtr h = t.TypeHandle.Value;
+                if (h != IntPtr.Zero)
+                    return "<unsafe-type:0x" + h.ToInt64().ToString("X") + ">";
+            }
+            catch { }
+            return "<unsafe-type>";
+        }
+
         /// <summary>
         /// IL2CPP/HybridCLR-safe wrapper around <see cref="Type.IsAssignableFrom(Type)"/> that prevents native
         /// SIGSEGV in il2cpp::vm::Class::IsAssignableFrom / Class::Init(NULL) when a Type has a null Il2CppClass.
@@ -2530,17 +2549,20 @@ namespace SilksongMobileAPI
             if (target == null || candidate == null) return false;
             if (ReferenceEquals(target, candidate)) return true;
 
+            bool targetOk = IsValidRuntimeTypeForAssignable(target, out string tReason);
             string cReason = null;
-            if (!IsValidRuntimeTypeForAssignable(target, out string tReason) ||
-                !IsValidRuntimeTypeForAssignable(candidate, out cReason))
+            bool candidateOk = targetOk && IsValidRuntimeTypeForAssignable(candidate, out cReason);
+            if (!targetOk || !candidateOk)
             {
                 bool shouldLog = false;
                 bool shouldFlush = false;
+                string tLabel = SafeTypeLabel(target, targetOk);
+                string cLabel = targetOk ? SafeTypeLabel(candidate, candidateOk) : "<unchecked>";
                 lock (_loggedInvalidAssignableTypes)
                 {
                     if (_loggedInvalidAssignableTypes.Count < 32)
                     {
-                        string key = (site ?? "unknown") + "|" + (target?.FullName ?? "null") + "|" + (candidate?.FullName ?? "null");
+                        string key = (site ?? "unknown") + "|" + tLabel + "|" + cLabel;
                         shouldLog = _loggedInvalidAssignableTypes.Add(key);
                         if (shouldLog && _invalidAssignableFlushCount < 4)
                         {
@@ -2552,7 +2574,7 @@ namespace SilksongMobileAPI
                 if (shouldLog)
                 {
                     SilksongMobileAPIPlugin.LogDiagnosticWarn(
-                        $"[TypeGuard] Blocked unsafe IsAssignableFrom at '{site ?? "unknown"}': target='{target?.FullName ?? "null"}' ({tReason ?? "ok"}), candidate='{candidate?.FullName ?? "null"}' ({cReason ?? "ok"}).");
+                        $"[TypeGuard] Blocked unsafe IsAssignableFrom at '{site ?? "unknown"}': target='{tLabel}' ({tReason ?? "ok"}), candidate='{cLabel}' ({cReason ?? "ok"}).");
                     if (shouldFlush)
                         SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
                 }

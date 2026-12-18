@@ -1,5 +1,10 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.79] - 2026-12-18
+
+### Fixed
+- **Post-Cutscene `GG_Atrium` `SIGSEGV` When Logging Rejected `Type` (`RuntimeHybridCLRAdapterBuilder`, `HarmonyBridge`)**: Traced `tombstone_01` (`#00 0x04046ec0 Class::IsGeneric(0x0)` ← `#01 0x0311fdc0` ← `#02 0x062dd14c` ← `#03 0x062dd9b4`, with `x5` pointing to `"InvalidTypeEnum_0x24"`) to `SafeIsAssignableFrom` and `EnsureSafeFieldDeclaringType` calling `.FullName` on an already-rejected `Type` during diagnostic logging (`RuntimeType.get_FullName` invokes `Class::IsGeneric(NULL)`). Added `SafeTypeLabel(Type, bool)` so rejected types never invoke `.FullName` / `.Name` / `.ToString()` and instead format safely via `TypeHandle.Value`.
+
 ## [v2.9.8.78] - 2026-12-18
 
 ### Fixed
