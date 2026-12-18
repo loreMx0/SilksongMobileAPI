@@ -2346,6 +2346,10 @@ namespace SilksongMobileAPI
                 var u = t.UnderlyingSystemType;
                 if (u == null) { reason = "UnderlyingSystemType==null"; return false; }
                 if (!ReferenceEquals(u.GetType(), _runtimeTypeType)) { reason = "NonRuntimeType"; return false; }
+                // CRITICAL: Check TypeHandle.Value == IntPtr.Zero FIRST before IsGenericTypeDefinition /
+                // ContainsGenericParameters / IsByRef, which call native il2cpp::vm::Class::IsGeneric(klass)
+                // and SIGSEGV if the RuntimeType has a null handle on HybridCLR.
+                if (u.TypeHandle.Value == IntPtr.Zero) { reason = "TypeHandle==Zero"; return false; }
                 if (u.IsGenericParameter || u.IsGenericTypeDefinition || u.ContainsGenericParameters) { reason = "GenericParam"; return false; }
                 if (u.IsByRef || u.IsPointer) { reason = "ByRefOrPointer"; return false; }
                 if (u.HasElementType)
@@ -2357,7 +2361,6 @@ namespace SilksongMobileAPI
                         return false;
                     }
                 }
-                if (u.TypeHandle.Value == IntPtr.Zero) { reason = "TypeHandle==Zero"; return false; }
                 return true;
             }
             catch (Exception ex)
@@ -2365,6 +2368,11 @@ namespace SilksongMobileAPI
                 reason = ex.GetType().Name;
                 return false;
             }
+        }
+
+        internal static bool IsSafeRuntimeType(Type t)
+        {
+            return IsValidRuntimeTypeForAssignable(t, out _);
         }
 
         /// <summary>

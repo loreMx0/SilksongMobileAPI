@@ -1105,32 +1105,76 @@ namespace SilksongMobileAPI
         private static readonly object _monoFieldInitLock = new object();
         private static MethodInfo _monoFieldGetValueInternal;
         private static MethodInfo _monoFieldSetValueInternal;
+        private static bool _monoFieldSetValueIsStatic;
         private static volatile bool _monoFieldInternalsResolved;
+
+        private static bool IsTypeOrDerivedFrom(Type t, Type target)
+        {
+            while (t != null)
+            {
+                if (ReferenceEquals(t, target)) return true;
+                if (t.TypeHandle.Value == IntPtr.Zero) return false;
+                t = t.BaseType;
+            }
+            return false;
+        }
 
         private static void EnsureMonoFieldInternals(FieldInfo sample)
         {
-            if (_monoFieldInternalsResolved) return;
+            if (_monoFieldInternalsResolved || sample == null) return;
             lock (_monoFieldInitLock)
             {
                 if (_monoFieldInternalsResolved) return;
+                bool resolvedOrRuntime = false;
                 try
                 {
-                    Type mfType = Type.GetType("System.Reflection.MonoField, mscorlib", false)
-                        ?? (sample != null && sample.GetType().Name == "MonoField" ? sample.GetType() : null);
-                    if (mfType != null)
+                    const BindingFlags instFlags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                    const BindingFlags allFlags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                    Type sampleType = sample.GetType();
+                    resolvedOrRuntime = sampleType != null && sampleType.Assembly == typeof(FieldInfo).Assembly;
+                    Type cur = sampleType;
+                    while (cur != null && cur != typeof(FieldInfo) && cur != typeof(object))
                     {
-                        _monoFieldGetValueInternal = mfType.GetMethod("GetValueInternal", BindingFlags.Instance | BindingFlags.NonPublic);
-                        _monoFieldSetValueInternal = mfType.GetMethod("SetValueInternal", BindingFlags.Static | BindingFlags.NonPublic);
+                        if (_monoFieldGetValueInternal == null)
+                        {
+                            var gm = cur.GetMethod("GetValueInternal", instFlags) ?? cur.GetMethod("UnsafeGetValue", instFlags);
+                            if (gm != null && !gm.IsStatic && gm.GetParameters().Length == 1)
+                                _monoFieldGetValueInternal = gm;
+                        }
+                        if (_monoFieldSetValueInternal == null)
+                        {
+                            var sm = cur.GetMethod("SetValueInternal", allFlags);
+                            if (sm != null)
+                            {
+                                int pc = sm.GetParameters().Length;
+                                if ((sm.IsStatic && pc == 3) || (!sm.IsStatic && pc == 2))
+                                {
+                                    _monoFieldSetValueInternal = sm;
+                                    _monoFieldSetValueIsStatic = sm.IsStatic;
+                                }
+                            }
+                        }
+                        if (_monoFieldGetValueInternal != null && _monoFieldSetValueInternal != null)
+                            break;
+                        if (cur.TypeHandle.Value == IntPtr.Zero) break;
+                        cur = cur.BaseType;
                     }
-                    if (_monoFieldGetValueInternal == null || _monoFieldSetValueInternal == null)
+                    if (resolvedOrRuntime && (_monoFieldGetValueInternal == null || _monoFieldSetValueInternal == null))
                     {
-                        SilksongMobileAPIPlugin.LogDiagnosticWarn($"[FieldGuard] MonoField internals incomplete (mfType={mfType?.FullName ?? "null"}, get={_monoFieldGetValueInternal != null}, set={_monoFieldSetValueInternal != null}, sample={sample?.GetType().FullName ?? "null"}).");
+                        string methods = "";
+                        try
+                        {
+                            methods = string.Join(",", sampleType.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic).Select(m => m.Name).Distinct().Take(20));
+                        }
+                        catch { }
+                        SilksongMobileAPIPlugin.LogDiagnosticWarn($"[FieldGuard] Field internals incomplete (get={_monoFieldGetValueInternal?.Name ?? "null"}, set={_monoFieldSetValueInternal?.Name ?? "null"}, sample={sampleType.FullName ?? "null"}, methods=[{methods}]).");
                     }
                 }
                 catch { }
                 finally
                 {
-                    _monoFieldInternalsResolved = true;
+                    if (resolvedOrRuntime || (_monoFieldGetValueInternal != null && _monoFieldSetValueInternal != null))
+                        _monoFieldInternalsResolved = true;
                 }
             }
         }
@@ -1158,11 +1202,12 @@ namespace SilksongMobileAPI
                     return Enum.ToObject(ft, raw);
                 return raw;
             }
-            if (field.DeclaringType != null && field.DeclaringType.ContainsGenericParameters)
+            Type declType = field.DeclaringType;
+            if (declType != null && (!RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(declType) || declType.ContainsGenericParameters))
                 throw new InvalidOperationException("Late bound operations cannot be performed on fields with types for which Type.ContainsGenericParameters is true.");
 
             EnsureMonoFieldInternals(field);
-            if (_monoFieldGetValueInternal != null && field.GetType() == _monoFieldGetValueInternal.DeclaringType)
+            if (_monoFieldGetValueInternal != null && IsTypeOrDerivedFrom(field.GetType(), _monoFieldGetValueInternal.DeclaringType) && field.FieldHandle.Value != IntPtr.Zero)
             {
                 try
                 {
@@ -1193,11 +1238,12 @@ namespace SilksongMobileAPI
             }
             if (field.IsLiteral)
                 throw new FieldAccessException("Cannot set a constant field");
-            if (field.DeclaringType != null && field.DeclaringType.ContainsGenericParameters)
+            Type declType = field.DeclaringType;
+            if (declType != null && (!RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(declType) || declType.ContainsGenericParameters))
                 throw new InvalidOperationException("Late bound operations cannot be performed on fields with types for which Type.ContainsGenericParameters is true.");
 
             EnsureMonoFieldInternals(field);
-            if (_monoFieldSetValueInternal != null && field.GetType() == _monoFieldSetValueInternal.DeclaringType)
+            if (_monoFieldSetValueInternal != null && IsTypeOrDerivedFrom(field.GetType(), _monoFieldSetValueInternal.DeclaringType) && field.FieldHandle.Value != IntPtr.Zero)
             {
                 Type ft = field.FieldType;
                 object converted = value;
@@ -1229,7 +1275,11 @@ namespace SilksongMobileAPI
                 }
                 try
                 {
-                    _monoFieldSetValueInternal.Invoke(null, new object[] { field, field.IsStatic ? null : obj, converted });
+                    object targetObj = field.IsStatic ? null : obj;
+                    if (_monoFieldSetValueIsStatic)
+                        _monoFieldSetValueInternal.Invoke(null, new object[] { field, targetObj, converted });
+                    else
+                        _monoFieldSetValueInternal.Invoke(field, new object[] { targetObj, converted });
                     return;
                 }
                 catch (TargetInvocationException tie) when (tie.InnerException != null)
