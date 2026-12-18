@@ -5574,6 +5574,91 @@ namespace SilksongMobileAPI
             }
         }
 
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PluginInfo, BepInDependency[]> _pluginDependenciesCache
+            = new System.Runtime.CompilerServices.ConditionalWeakTable<PluginInfo, BepInDependency[]>();
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PluginInfo, BepInDependency[]>.CreateValueCallback _extractPluginDependencies
+            = ExtractPluginDependencies;
+
+        private static BepInDependency[] ExtractPluginDependencies(PluginInfo info)
+        {
+            var inst = info.Instance;
+            if (inst == null) return Array.Empty<BepInDependency>();
+
+            var attrs = inst.GetType().GetCustomAttributes(typeof(BepInDependency), true);
+            if (attrs == null || attrs.Length == 0) return Array.Empty<BepInDependency>();
+
+            var list = new List<BepInDependency>(attrs.Length);
+            for (int i = 0; i < attrs.Length; i++)
+            {
+                if (attrs[i] is BepInDependency dep) list.Add(dep);
+            }
+            return list.Count > 0 ? list.ToArray() : Array.Empty<BepInDependency>();
+        }
+
+        /// <summary>
+        /// Shim for <c>BepInEx.PluginInfo.Dependencies</c> (missing in Android BepInEx.dll).
+        /// Extracts and caches <see cref="BepInDependency"/> attributes from the plugin's runtime type.
+        /// </summary>
+        public static IEnumerable<BepInDependency> GetPluginInfoDependencies(PluginInfo info)
+        {
+            if (info == null) return Array.Empty<BepInDependency>();
+            try
+            {
+                if (_pluginDependenciesCache.TryGetValue(info, out var cached))
+                    return cached;
+
+                if (info.Instance == null)
+                    return Array.Empty<BepInDependency>();
+
+                return _pluginDependenciesCache.GetValue(info, _extractPluginDependencies);
+            }
+            catch
+            {
+                return Array.Empty<BepInDependency>();
+            }
+        }
+
+        private sealed class HarmonyMethodOrderMetadata
+        {
+            public volatile string[] Before;
+            public volatile string[] After;
+        }
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HarmonyMethod, HarmonyMethodOrderMetadata> _harmonyMethodOrderTable
+            = new System.Runtime.CompilerServices.ConditionalWeakTable<HarmonyMethod, HarmonyMethodOrderMetadata>();
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HarmonyMethod, HarmonyMethodOrderMetadata>.CreateValueCallback _createHarmonyMethodOrderMeta
+            = _ => new HarmonyMethodOrderMetadata();
+
+        /// <summary>Shim getter for <c>HarmonyMethod.after</c> (missing in Android BepInEx.dll).</summary>
+        public static string[] GetHarmonyMethodAfter(HarmonyMethod hm)
+        {
+            if (hm == null) return null;
+            return _harmonyMethodOrderTable.TryGetValue(hm, out var meta) ? meta.After : null;
+        }
+
+        /// <summary>Shim setter for <c>HarmonyMethod.after</c> (missing in Android BepInEx.dll).</summary>
+        public static void SetHarmonyMethodAfter(HarmonyMethod hm, string[] after)
+        {
+            if (hm == null) return;
+            _harmonyMethodOrderTable.GetValue(hm, _createHarmonyMethodOrderMeta).After = after;
+        }
+
+        /// <summary>Shim getter for <c>HarmonyMethod.before</c> (missing in Android BepInEx.dll).</summary>
+        public static string[] GetHarmonyMethodBefore(HarmonyMethod hm)
+        {
+            if (hm == null) return null;
+            return _harmonyMethodOrderTable.TryGetValue(hm, out var meta) ? meta.Before : null;
+        }
+
+        /// <summary>Shim setter for <c>HarmonyMethod.before</c> (missing in Android BepInEx.dll).</summary>
+        public static void SetHarmonyMethodBefore(HarmonyMethod hm, string[] before)
+        {
+            if (hm == null) return;
+            _harmonyMethodOrderTable.GetValue(hm, _createHarmonyMethodOrderMeta).Before = before;
+        }
+
         /// <summary>Shim for <see cref="FormattableString.Invariant(FormattableString)"/> missing in older profiles.</summary>
         public static string FormattableStringInvariant(FormattableString formattable)
         {

@@ -31,6 +31,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
@@ -1542,6 +1543,7 @@ namespace HarmonyLib
         public static readonly OpCode Ldflda = new OpCode(0x7C, "ldflda");
         public static readonly OpCode Stfld = new OpCode(0x7D, "stfld");
         public static readonly OpCode Ldsfld = new OpCode(0x7E, "ldsfld");
+        public static readonly OpCode Ldsflda = new OpCode(0x7F, "ldsflda");
         public static readonly OpCode Stsfld = new OpCode(0x80, "stsfld");
     }
 
@@ -1755,6 +1757,8 @@ namespace HarmonyLib
         public static IEnumerable<CodeInstruction> MethodReplacer(this IEnumerable<CodeInstruction> instructions, MethodBase from, MethodBase to) => instructions;
         public static IEnumerable<CodeInstruction> Manipulator(this IEnumerable<CodeInstruction> instructions, Func<CodeInstruction, bool> predicate, Action<CodeInstruction> action) => instructions;
         public static IEnumerable<CodeInstruction> DebugLogger(this IEnumerable<CodeInstruction> instructions, string text) => instructions;
+        /// <summary>IL2CPP-safe stub for <c>HarmonyLib.Transpilers.EmitDelegate&lt;T&gt;</c> (transpilers do not emit dynamic IL on IL2CPP).</summary>
+        public static CodeInstruction EmitDelegate<T>(T action) where T : Delegate => new CodeInstruction(OpCodes.Nop);
     }
 
     /// <summary>Represents a single CIL instruction, its operand, branch labels, and exception blocks.</summary>
@@ -1786,6 +1790,105 @@ namespace HarmonyLib
         public CodeInstruction Clone() => new CodeInstruction(this);
         public CodeInstruction Clone(OpCode newOpcode) { var c = Clone(); c.opcode = newOpcode; return c; }
         public CodeInstruction Clone(object newOperand) { var c = Clone(); c.operand = newOperand; return c; }
+
+        /// <summary>Creates a call instruction targeting <paramref name="type"/>.<paramref name="name"/>.</summary>
+        public static CodeInstruction Call(Type type, string name, Type[] parameters = null, Type[] generics = null)
+        {
+            try
+            {
+                var method = AccessTools.Method(type, name, parameters, generics);
+                if (method != null)
+                    return new CodeInstruction(OpCodes.Call, method);
+            }
+            catch { }
+            return new CodeInstruction(OpCodes.Nop);
+        }
+
+        /// <summary>Creates a call instruction targeting a <c>"Type:Method"</c> or <c>"Type::Method"</c> descriptor.</summary>
+        public static CodeInstruction Call(string typeColonMethodname, Type[] parameters = null, Type[] generics = null)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(typeColonMethodname))
+                {
+                    int sep = typeColonMethodname.IndexOf(':');
+                    if (sep > 0)
+                    {
+                        int nameStart = sep + 1;
+                        if (nameStart < typeColonMethodname.Length && typeColonMethodname[nameStart] == ':')
+                            nameStart++;
+                        if (nameStart < typeColonMethodname.Length)
+                        {
+                            var type = AccessTools.TypeByName(typeColonMethodname.Substring(0, sep));
+                            var name = typeColonMethodname.Substring(nameStart);
+                            if (type != null)
+                                return Call(type, name, parameters, generics);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return new CodeInstruction(OpCodes.Nop);
+        }
+
+        /// <summary>Creates a call instruction from a <see cref="LambdaExpression"/> body.</summary>
+        public static CodeInstruction Call(LambdaExpression expression)
+        {
+            try
+            {
+                Expression body = expression?.Body;
+                while (body is UnaryExpression ue &&
+                       (ue.NodeType == ExpressionType.Convert || ue.NodeType == ExpressionType.ConvertChecked))
+                {
+                    body = ue.Operand;
+                }
+                if (body is MethodCallExpression mce && mce.Method != null)
+                    return new CodeInstruction(OpCodes.Call, mce.Method);
+            }
+            catch { }
+            return new CodeInstruction(OpCodes.Nop);
+        }
+
+        /// <summary>Creates a call instruction from an <see cref="Expression{TDelegate}"/> action.</summary>
+        public static CodeInstruction Call(Expression<Action> expression) => Call((LambdaExpression)expression);
+
+        /// <summary>Creates a call instruction from an instance action expression.</summary>
+        public static CodeInstruction Call<T>(Expression<Action<T>> expression) => Call((LambdaExpression)expression);
+
+        /// <summary>Creates a call instruction from an instance function expression.</summary>
+        public static CodeInstruction Call<T, TResult>(Expression<Func<T, TResult>> expression) => Call((LambdaExpression)expression);
+
+        /// <summary>Creates a field-load instruction (<c>ldfld</c>/<c>ldsfld</c>/<c>ldflda</c>/<c>ldsflda</c>).</summary>
+        public static CodeInstruction LoadField(Type type, string name, bool useAddress = false)
+        {
+            try
+            {
+                var field = AccessTools.Field(type, name);
+                if (field != null)
+                {
+                    OpCode op = field.IsStatic
+                        ? (useAddress ? OpCodes.Ldsflda : OpCodes.Ldsfld)
+                        : (useAddress ? OpCodes.Ldflda : OpCodes.Ldfld);
+                    return new CodeInstruction(op, field);
+                }
+            }
+            catch { }
+            return new CodeInstruction(OpCodes.Nop);
+        }
+
+        /// <summary>Creates a field-store instruction (<c>stfld</c>/<c>stsfld</c>).</summary>
+        public static CodeInstruction StoreField(Type type, string name)
+        {
+            try
+            {
+                var field = AccessTools.Field(type, name);
+                if (field != null)
+                    return new CodeInstruction(field.IsStatic ? OpCodes.Stsfld : OpCodes.Stfld, field);
+            }
+            catch { }
+            return new CodeInstruction(OpCodes.Nop);
+        }
+
         public override string ToString() => $"{opcode} {operand}";
     }
 
@@ -2029,6 +2132,11 @@ namespace HarmonyLib
     {
         private readonly Harmony _instance;
         private readonly MethodBase _original;
+        private List<HarmonyMethod> _prefixes;
+        private List<HarmonyMethod> _postfixes;
+        private List<HarmonyMethod> _transpilers;
+        private List<HarmonyMethod> _finalizers;
+        private List<HarmonyMethod> _ilmanipulators;
 
         public PatchProcessor(Harmony instance, MethodBase original)
         {
@@ -2036,7 +2144,110 @@ namespace HarmonyLib
             _original = original;
         }
 
-        public List<MethodInfo> Patch() => new List<MethodInfo>();
+        public PatchProcessor AddPrefix(MethodInfo fixMethod) { if (fixMethod != null) AddTo(ref _prefixes, new HarmonyMethod { method = fixMethod }); return this; }
+        public PatchProcessor AddPrefix(HarmonyMethod fixMethod) { if (fixMethod != null) AddTo(ref _prefixes, fixMethod); return this; }
+        public PatchProcessor AddPostfix(MethodInfo fixMethod) { if (fixMethod != null) AddTo(ref _postfixes, new HarmonyMethod { method = fixMethod }); return this; }
+        public PatchProcessor AddPostfix(HarmonyMethod fixMethod) { if (fixMethod != null) AddTo(ref _postfixes, fixMethod); return this; }
+        public PatchProcessor AddTranspiler(MethodInfo fixMethod) { if (fixMethod != null) AddTo(ref _transpilers, new HarmonyMethod { method = fixMethod }); return this; }
+        public PatchProcessor AddTranspiler(HarmonyMethod fixMethod) { if (fixMethod != null) AddTo(ref _transpilers, fixMethod); return this; }
+        public PatchProcessor AddFinalizer(MethodInfo fixMethod) { if (fixMethod != null) AddTo(ref _finalizers, new HarmonyMethod { method = fixMethod }); return this; }
+        public PatchProcessor AddFinalizer(HarmonyMethod fixMethod) { if (fixMethod != null) AddTo(ref _finalizers, fixMethod); return this; }
+        public PatchProcessor AddILManipulator(MethodInfo fixMethod) { if (fixMethod != null) AddTo(ref _ilmanipulators, new HarmonyMethod { method = fixMethod }); return this; }
+        public PatchProcessor AddILManipulator(HarmonyMethod fixMethod) { if (fixMethod != null) AddTo(ref _ilmanipulators, fixMethod); return this; }
+
+        /// <summary>Applies all configured patches to the target method and returns the patched <see cref="MethodInfo"/>.</summary>
+        public MethodInfo Patch()
+        {
+            if (_original == null) return null;
+            try
+            {
+                int passes = MaxCount(_prefixes, _postfixes, _transpilers, _finalizers, _ilmanipulators);
+                if (passes == 0) return _original as MethodInfo;
+
+                MethodInfo last = null;
+                for (int i = 0; i < passes; i++)
+                {
+                    last = SilksongMobileAPI.HarmonyBridge.PatchWithHarmonyMethods(
+                        _instance,
+                        _original,
+                        GetAt(_prefixes, i),
+                        GetAt(_postfixes, i),
+                        GetAt(_transpilers, i),
+                        GetAt(_finalizers, i),
+                        GetAt(_ilmanipulators, i));
+                }
+                return last ?? (_original as MethodInfo);
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("PatchProcessor", "Patch", ex);
+                return _original as MethodInfo;
+            }
+        }
+
+        /// <summary>Unpatches a specific patch method from the target method.</summary>
+        public PatchProcessor Unpatch(MethodInfo patch)
+        {
+            try
+            {
+                if (_original != null && patch != null)
+                    SilksongMobileAPI.HarmonyBridge.UnpatchMethod(_instance, _original, patch);
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("PatchProcessor", "Unpatch(MethodInfo)", ex);
+            }
+            return this;
+        }
+
+        /// <summary>Unpatches patches of the specified type/owner (never wipes unrelated methods when scoped to <c>_original</c>).</summary>
+        public PatchProcessor Unpatch(HarmonyPatchType type, string harmonyID = "*")
+        {
+            try
+            {
+                if (_original != null)
+                {
+                    SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch(
+                        "PatchProcessor",
+                        "Unpatch(HarmonyPatchType)",
+                        new NotSupportedException("Method-scoped Unpatch(HarmonyPatchType, string) skipped for " + _original.Name));
+                    return this;
+                }
+
+                if (!string.IsNullOrEmpty(harmonyID) && harmonyID != "*")
+                    SilksongMobileAPI.HarmonyBridge.UnpatchId(_instance, harmonyID);
+                else if (_instance != null)
+                    SilksongMobileAPI.HarmonyBridge.UnpatchSelf(_instance);
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("PatchProcessor", "Unpatch(HarmonyPatchType)", ex);
+            }
+            return this;
+        }
+
+        private static void AddTo(ref List<HarmonyMethod> list, HarmonyMethod item)
+        {
+            if (list == null) list = new List<HarmonyMethod>(1);
+            list.Add(item);
+        }
+
+        private static HarmonyMethod GetAt(List<HarmonyMethod> list, int index)
+        {
+            return (list != null && index < list.Count) ? list[index] : null;
+        }
+
+        private static int MaxCount(
+            List<HarmonyMethod> a, List<HarmonyMethod> b, List<HarmonyMethod> c,
+            List<HarmonyMethod> d, List<HarmonyMethod> e)
+        {
+            int m = a != null ? a.Count : 0;
+            if (b != null && b.Count > m) m = b.Count;
+            if (c != null && c.Count > m) m = c.Count;
+            if (d != null && d.Count > m) m = d.Count;
+            if (e != null && e.Count > m) m = e.Count;
+            return m;
+        }
 
         /// <summary>Returns an empty instruction list (original IL disassembly is unavailable on IL2CPP).</summary>
         public static List<CodeInstruction> GetOriginalInstructions(MethodBase original, ILGenerator generator = null)

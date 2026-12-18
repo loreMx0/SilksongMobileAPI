@@ -42,6 +42,11 @@ namespace SilksongMobileAPI.CecilCore
         private static bool _boundMainApi;
         // Monotonic counter ensuring unique dynamic FieldRef assembly/type names
         private static int _nextFieldRefId = 1;
+        // Cached reflection handles for pre-DLC PC -> Android signature bridges
+        private static bool _dialogueYesNoBoxOpen12Checked;
+        private static MethodInfo _dialogueYesNoBoxOpen12;
+        private static bool _diskLogListenerCtor5Checked;
+        private static ConstructorInfo _diskLogListenerCtor5;
 
         // Maps original mod assembly names -> *_MobileRt when renamed to bypass HybridCLR Phase-1 cache
         private static readonly Dictionary<string, string> _runtimeRenamedAssemblies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -2926,6 +2931,28 @@ namespace SilksongMobileAPI.CecilCore
                                         continue;
                                     }
                                 }
+                                // Bridge HarmonyLib.HarmonyMethod.after / before fields (missing in Android BepInEx.dll)
+                                if (frOp.DeclaringType?.FullName == "HarmonyLib.HarmonyMethod" && (frOp.Name == "after" || frOp.Name == "before") && _harmonyBridgeType != null)
+                                {
+                                    string helperName = null;
+                                    if (ins.OpCode == OpCodes.Ldfld)
+                                        helperName = frOp.Name == "after" ? "GetHarmonyMethodAfter" : "GetHarmonyMethodBefore";
+                                    else if (ins.OpCode == OpCodes.Stfld)
+                                        helperName = frOp.Name == "after" ? "SetHarmonyMethodAfter" : "SetHarmonyMethodBefore";
+                                    else if (ins.OpCode == OpCodes.Ldflda)
+                                        LogWarn($"[CecilEngine] Unhandled Ldflda on HarmonyMethod.{frOp.Name} in {md.FullName}");
+                                    if (helperName != null)
+                                    {
+                                        var m = _harmonyBridgeType.GetMethod(helperName, BindingFlags.Static | BindingFlags.Public);
+                                        if (m != null)
+                                        {
+                                            ins.OpCode = OpCodes.Call;
+                                            ins.Operand = mod.ImportReference(m);
+                                            count++;
+                                            continue;
+                                        }
+                                    }
+                                }
                             }
                             SanitizeTypeSpecAndSignature(frOp.FieldType, mobileApiRef);
                         }
@@ -3428,6 +3455,11 @@ namespace SilksongMobileAPI.CecilCore
                             var m = _harmonyBridgeType.GetMethod("GetPluginInfoInstance", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                         }
+                        if (declFull == "BepInEx.PluginInfo" && mName == "get_Dependencies" && mr.Parameters.Count == 0 && _harmonyBridgeType != null)
+                        {
+                            var m = _harmonyBridgeType.GetMethod("GetPluginInfoDependencies", BindingFlags.Static | BindingFlags.Public);
+                            if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
+                        }
                         // Bridge FormattableString.Invariant, AssemblyMetadataAttribute, BepInEx.Paths, TextInfo.ToTitleCase, and Enumerable.ToHashSet<T>
                         if (declFull == "System.FormattableString" && mName == "Invariant" && mr.Parameters.Count == 1)
                         {
@@ -3533,6 +3565,105 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             var m = _harmonyBridgeType.GetMethod("SetFileSystemWatcherEnableRaisingEventsSafe", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
+                        }
+                        // Bridge BepInEx 5.4.20+ 4-arg DiskLogListener(string, LogLevel, bool, bool) -> Android 5-arg ctor (fileLimit = 5)
+                        if (declFull == "BepInEx.Logging.DiskLogListener"
+                            && (ins.OpCode == OpCodes.Newobj || ins.OpCode == OpCodes.Call)
+                            && mName == ".ctor"
+                            && mr.Parameters.Count == 4
+                            && mr.Parameters[0].ParameterType.FullName == "System.String"
+                            && mr.Parameters[1].ParameterType.FullName == "BepInEx.Logging.LogLevel"
+                            && mr.Parameters[2].ParameterType.FullName == "System.Boolean"
+                            && mr.Parameters[3].ParameterType.FullName == "System.Boolean")
+                        {
+                            if (!_diskLogListenerCtor5Checked)
+                            {
+                                _diskLogListenerCtor5Checked = true;
+                                var dllType = ResolveRuntimeType("BepInEx.Logging.DiskLogListener");
+                                if (dllType != null)
+                                {
+                                    foreach (var c in dllType.GetConstructors(BindingFlags.Public | BindingFlags.Instance))
+                                    {
+                                        var ps = c.GetParameters();
+                                        if (ps.Length == 5
+                                            && ps[0].ParameterType == typeof(string)
+                                            && ps[1].ParameterType.FullName == "BepInEx.Logging.LogLevel"
+                                            && ps[2].ParameterType == typeof(bool)
+                                            && ps[3].ParameterType == typeof(bool)
+                                            && ps[4].ParameterType == typeof(int))
+                                        {
+                                            _diskLogListenerCtor5 = c;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (_diskLogListenerCtor5 != null)
+                            {
+                                // Mutate ins in-place to Ldc_I4_5 and InsertAfter ctor so incoming branches/EH boundaries still push arg 4
+                                var ctorIns = il.Create(ins.OpCode, mod.ImportReference(_diskLogListenerCtor5));
+                                ins.OpCode = OpCodes.Ldc_I4_5;
+                                ins.Operand = null;
+                                il.InsertAfter(ins, ctorIns);
+                                md.Body.MaxStackSize++;
+                                i++;
+                                count++;
+                                continue;
+                            }
+                        }
+                        // Bridge PC Silksong 13-arg DialogueYesNoBox.Open(..., TakeItemTypes, DisplayType) -> Android 12-arg Open(..., TakeItemTypes)
+                        if (declFull == "DialogueYesNoBox"
+                            && mName == "Open"
+                            && !mr.HasThis
+                            && ins.OpCode == OpCodes.Call
+                            && mr.Parameters.Count == 13
+                            && mr.Parameters[0].ParameterType.FullName == "System.Action"
+                            && mr.Parameters[1].ParameterType.FullName == "System.Action"
+                            && mr.Parameters[2].ParameterType.FullName == "System.Boolean"
+                            && mr.Parameters[3].ParameterType.FullName == "System.String"
+                            && mr.Parameters[11].ParameterType.Name == "TakeItemTypes"
+                            && mr.Parameters[12].ParameterType.Name == "DisplayType")
+                        {
+                            if (!_dialogueYesNoBoxOpen12Checked)
+                            {
+                                _dialogueYesNoBoxOpen12Checked = true;
+                                var boxType = ResolveRuntimeType("DialogueYesNoBox");
+                                if (boxType != null)
+                                {
+                                    foreach (var m in boxType.GetMethods(BindingFlags.Public | BindingFlags.Static))
+                                    {
+                                        if (m.Name != "Open" || m.ReturnType != typeof(void)) continue;
+                                        var ps = m.GetParameters();
+                                        if (ps.Length == 12
+                                            && ps[0].ParameterType == typeof(Action)
+                                            && ps[1].ParameterType == typeof(Action)
+                                            && ps[2].ParameterType == typeof(bool)
+                                            && ps[3].ParameterType == typeof(string)
+                                            && ps[4].ParameterType.Name == "CurrencyType"
+                                            && ps[5].ParameterType == typeof(int)
+                                            && ps[6].ParameterType.Name == "IReadOnlyList`1"
+                                            && ps[7].ParameterType.Name == "IReadOnlyList`1"
+                                            && ps[8].ParameterType == typeof(bool)
+                                            && ps[9].ParameterType == typeof(bool)
+                                            && ps[10].ParameterType.Name == "SavedItem"
+                                            && ps[11].ParameterType.Name == "TakeItemTypes")
+                                        {
+                                            _dialogueYesNoBoxOpen12 = m;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if (_dialogueYesNoBoxOpen12 != null)
+                            {
+                                // Mutate ins in-place to Pop and InsertAfter Call so incoming branches/EH boundaries still drop arg 12
+                                ins.OpCode = OpCodes.Pop;
+                                ins.Operand = null;
+                                il.InsertAfter(ins, il.Create(OpCodes.Call, mod.ImportReference(_dialogueYesNoBoxOpen12)));
+                                i++;
+                                count++;
+                                continue;
+                            }
                         }
                         // Rewrite newobj HarmonyMethod(...) overloads to HarmonyBridge.CreateHarmonyMethod* factory calls
                         if (declFull == "HarmonyLib.HarmonyMethod" && ins.OpCode == OpCodes.Newobj && mName == ".ctor" && mr.Parameters.Count > 0)

@@ -1,8 +1,8 @@
 {
-  "Name": "IRIS v2.9.8.65",
+  "Name": "IRIS v2.9.8.66",
   "Description": "IRIS — Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "ce884ff002dfad30985ddf0502a27ff3b0cac4b1dd8e3a437f624d3085f8951b"
+  "Sha256": "5222c547fa48493bb3d1d43f3c07c8164c2dcce99d68beee716aa25920e42e85"
 }

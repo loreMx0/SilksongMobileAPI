@@ -14155,6 +14155,10 @@ namespace SilksongMobileAPI
                 {
                     pd.unlockedBossScenes = new List<string>(ubs);
                 }
+                else if (pd.unlockedBossScenes == null)
+                {
+                    pd.unlockedBossScenes = new List<string>();
+                }
                 if (dict.Contains("currentBossStatueCompletionKey") && dict["currentBossStatueCompletionKey"] is string cbsk)
                 {
                     pd.currentBossStatueCompletionKey = cbsk;
@@ -15503,6 +15507,10 @@ namespace SilksongMobileAPI
                 {
                     if (IsHkCoreSceneKey(loaded.name, out _))
                     {
+                        var pd = PlayerData.instance;
+                        if (pd != null && pd.unlockedBossScenes == null)
+                            pd.unlockedBossScenes = new List<string>();
+                        HkCoreSyncOverlayToPlayerData();
                         EnsureHornetRoarObjectVariableSafe();
                         DisableCrashingHkEnviroRegionFsms(loaded);
                         DownscaleOversizedHkSceneTextures(loaded);

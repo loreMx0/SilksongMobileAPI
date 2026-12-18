@@ -1,5 +1,19 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.66] - 2026-12-18
+
+### Fixed
+- **Pre-DLC Thunderstore Mod Compatibility (`CecilEngine`, `HarmonyBridge`, `BepInExShims`)**:
+  - Audited all 392 eligible pre-DLC Thunderstore code mods (424 DLLs) against Android `Assembly-CSharp.dll` and `BepInEx.dll`.
+  - Bridged 13-arg `DialogueYesNoBox.Open(..., TakeItemTypes, DisplayType)` calls to Android's 12-arg overload using branch-safe in-place `Pop` + `Call` rewriting (`RaincloudTheDragon-MerchantStacker`).
+  - Bridged 4-arg `BepInEx.Logging.DiskLogListener..ctor` calls to Android's 5-arg constructor (`fileLimit = 5`) with branch-safe in-place `Ldc_I4_5` + `Newobj`/`Call` rewriting (`flibber-RotatingLogs`, `flibber-FilteredLogs`).
+  - Bridged `BepInEx.PluginInfo.get_Dependencies` via a thread-safe `ConditionalWeakTable` attribute extractor (`silksong_modding-Modlist`).
+  - Bridged `HarmonyLib.HarmonyMethod.after` and `before` fields via `ConditionalWeakTable` metadata helpers (`Fabulator_K-Hold_to_Skip`).
+  - Fixed `HarmonyLib.PatchProcessor.Patch()` return type (`MethodInfo`), added fluent `AddPrefix`/`AddPostfix`/`AddTranspiler`/`AddFinalizer`/`AddILManipulator` multi-patch queuing, and guarded `Unpatch(HarmonyPatchType, string)` against wiping unrelated hooks (`Yukikaco-Cinematic_Unity_Explorer`, `UniverseLib.Mono`).
+  - Added `OpCodes.Ldsflda` (`0x7F`), `Transpilers.EmitDelegate<T>`, `CodeInstruction.Call` (all 6 Harmony 2.x overloads with `Type::Method` and `UnaryExpression` unwrapping), `LoadField`, and `StoreField` (`archdodo-Extra_Tool_Colors`, `vice-AlternateCrests`, `kaycodes13-ILLine`).
+- **Godseeker Mode Fresh Save NRE (`AssetHelperBridge`)**:
+  - Initialized `PlayerData.unlockedBossScenes` to an empty `List<string>` when `null` in `HkCoreSyncOverlayToPlayerData()` and on `SceneManager.sceneLoaded` for HK scenes, fixing 4x `NullReferenceException` in `BossScene.IsUnlockedSelf` (`BossSequenceDoor.Start`) when entering `GG_Atrium` on a new Godseeker save (`HkBossLoader` / `HkCore`).
+
 ## [v2.9.8.65] - 2026-12-18
 
 ### Added & Hardened
