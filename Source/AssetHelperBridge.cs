@@ -279,6 +279,7 @@ namespace SilksongMobileAPI
                 if (repaired > 0)
                 {
                     SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreShaderGuard] Scene '{scene.name}': rebound {repaired} material(s) to native Android shaders (exact={matchedNative}, fallback={usedFallback}).");
+                    SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
                 }
             }
             catch (Exception ex)

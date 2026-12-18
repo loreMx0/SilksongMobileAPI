@@ -2300,7 +2300,7 @@ namespace SilksongMobileAPI
                         if (instance != null)
                         {
                             var it = instance.GetType();
-                            if (it == null || !b.CleanType.IsAssignableFrom(it))
+                            if (it == null || !SafeIsAssignableFrom(b.CleanType, it, "Dispatch.Instance"))
                                 return false;
                         }
                     }
@@ -2309,7 +2309,7 @@ namespace SilksongMobileAPI
                         if (resultBox != null)
                         {
                             var rt = resultBox.GetType();
-                            if (rt == null || !b.CleanType.IsAssignableFrom(rt))
+                            if (rt == null || !SafeIsAssignableFrom(b.CleanType, rt, "Dispatch.Result"))
                                 return false;
                         }
                     }
@@ -2319,7 +2319,7 @@ namespace SilksongMobileAPI
                         if (argVal != null)
                         {
                             var at = argVal.GetType();
-                            if ((at == null || !b.CleanType.IsAssignableFrom(at)) && !(b.CleanType.IsEnum && argVal is IConvertible))
+                            if ((at == null || !SafeIsAssignableFrom(b.CleanType, at, "Dispatch.Arg")) && !(b.CleanType.IsEnum && argVal is IConvertible))
                                 return false;
                         }
                     }
@@ -2330,6 +2330,79 @@ namespace SilksongMobileAPI
                 return false;
             }
             return true;
+        }
+
+        private static readonly Type _runtimeTypeType = typeof(object).GetType();
+        private static readonly HashSet<string> _loggedInvalidAssignableTypes = new HashSet<string>(StringComparer.Ordinal);
+        private static int _invalidAssignableFlushCount;
+
+        private static bool IsValidRuntimeTypeForAssignable(Type t, out string reason)
+        {
+            reason = null;
+            if (t == null) { reason = "null"; return false; }
+            try
+            {
+                var u = t.UnderlyingSystemType;
+                if (u == null) { reason = "UnderlyingSystemType==null"; return false; }
+                if (!ReferenceEquals(u.GetType(), _runtimeTypeType)) { reason = "NonRuntimeType"; return false; }
+                if (u.IsGenericParameter || u.ContainsGenericParameters) { reason = "GenericParam"; return false; }
+                if (u.IsByRef || u.IsPointer) { reason = "ByRefOrPointer"; return false; }
+                if (u.TypeHandle.Value == IntPtr.Zero) { reason = "TypeHandle==Zero"; return false; }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                reason = ex.GetType().Name;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// IL2CPP/HybridCLR-safe wrapper around <see cref="Type.IsAssignableFrom(Type)"/> that prevents native
+        /// SIGSEGV in il2cpp::vm::Class::IsAssignableFrom / Class::Init(NULL) when a Type has a null Il2CppClass.
+        /// </summary>
+        internal static bool SafeIsAssignableFrom(Type target, Type candidate, string site = null)
+        {
+            if (target == null || candidate == null) return false;
+            if (ReferenceEquals(target, candidate)) return true;
+
+            string cReason = null;
+            if (!IsValidRuntimeTypeForAssignable(target, out string tReason) ||
+                !IsValidRuntimeTypeForAssignable(candidate, out cReason))
+            {
+                bool shouldLog = false;
+                bool shouldFlush = false;
+                lock (_loggedInvalidAssignableTypes)
+                {
+                    if (_loggedInvalidAssignableTypes.Count < 32)
+                    {
+                        string key = (site ?? "unknown") + "|" + (target?.FullName ?? "null") + "|" + (candidate?.FullName ?? "null");
+                        shouldLog = _loggedInvalidAssignableTypes.Add(key);
+                        if (shouldLog && _invalidAssignableFlushCount < 4)
+                        {
+                            _invalidAssignableFlushCount++;
+                            shouldFlush = true;
+                        }
+                    }
+                }
+                if (shouldLog)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticWarn(
+                        $"[TypeGuard] Blocked unsafe IsAssignableFrom at '{site ?? "unknown"}': target='{target?.FullName ?? "null"}' ({tReason ?? "ok"}), candidate='{candidate?.FullName ?? "null"}' ({cReason ?? "ok"}).");
+                    if (shouldFlush)
+                        SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
+                }
+                return false;
+            }
+
+            try
+            {
+                return target.IsAssignableFrom(candidate);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         // Hook profiler toggle, synchronization lock, per-mod/per-method counters, and dynamically paused mod owner set.

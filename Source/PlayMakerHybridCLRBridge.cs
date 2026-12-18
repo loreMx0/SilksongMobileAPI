@@ -423,7 +423,8 @@ namespace SilksongMobileAPI
                     {
                         var f = fields[fIdx];
                         var ft = f.FieldType;
-                        if (typeof(NamedVariable).IsAssignableFrom(ft) || ft == typeof(FsmOwnerDefault) || ft == typeof(FsmEventTarget))
+                        if (ft == null) continue;
+                        if (RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(typeof(NamedVariable), ft, "PlayMaker.SanitizeAction") || ft == typeof(FsmOwnerDefault) || ft == typeof(FsmEventTarget))
                         {
                             if (f.GetValue(a) == null)
                             {
