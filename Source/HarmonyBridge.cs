@@ -1081,6 +1081,12 @@ namespace SilksongMobileAPI
             return col != null ? col.CreateMesh(useBodyPosition, useBodyRotation) : null;
         }
 
+        /// <summary>IL2CPP/HybridCLR-safe shim for <c>System.Type.IsAssignableFrom(Type)</c> rewritten from PC mods.</summary>
+        public static bool TypeIsAssignableFromSafe(Type target, Type candidate)
+        {
+            return RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(target, candidate, "Cecil.IsAssignableFrom");
+        }
+
         /// <summary>Shim for <c>InControl</c> keyboard provider getter; returns <c>null</c> on mobile.</summary>
         public static object InControl_GetKeyboardProviderSafe() => null;
         /// <summary>Shim for <c>InControl</c> mouse provider getter; returns <c>null</c> on mobile.</summary>

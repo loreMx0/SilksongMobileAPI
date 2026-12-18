@@ -42,15 +42,34 @@ namespace SilksongMobileAPI
         {
             "Sprites/Default",
             "Sprites/Diffuse",
+            "Sprites/Diffuse-Beating",
+            "Sprites/Lit",
+            "Sprites/Cherry-Default",
+            "Sprites/Default Mix Channels",
+            "Sprites/Default-ColorFlash",
             "Sprites/Approximate Linear Light",
+            "Sprites/Approximate Linear Dodge",
+            "Sprites/Approximate Screen",
             "Sprites/Darkness Sprite",
             "UI/Default",
+            "UI/Default Font",
             "UI/Blend",
+            "UI/BlendModes/Font/Overlay",
+            "UI/BlendModes/LinearBurn",
+            "UI/BlendModes/LinearDodge",
             "UI/BlendModes/LinearLight",
+            "UI/BlendModes/Multiply",
+            "UI/BlendModes/Optimized/Screen",
+            "UI/BlendModes/Overlay",
+            "UI/BlendModes/Screen",
             "UI/Blur/UI",
+            "UI/Blur/UIBlur",
             "tk2d/BlendVertexColor",
             "Particles/Standard Unlit",
             "Legacy Shaders/Particles/Additive",
+            "Legacy Shaders/Particles/Alpha Blended Premultiply",
+            "Legacy Shaders/Particles/Multiply",
+            "Legacy Shaders/Transparent/VertexLit",
             "Mobile/Particles/Additive"
         };
 
@@ -103,6 +122,8 @@ namespace SilksongMobileAPI
             return shName.IndexOf("Linear Light", StringComparison.OrdinalIgnoreCase) >= 0
                 || shName.IndexOf("LinearLight", StringComparison.OrdinalIgnoreCase) >= 0
                 || shName.IndexOf("Darkness Sprite", StringComparison.OrdinalIgnoreCase) >= 0
+                || shName.StartsWith("Sprites/Approximate ", StringComparison.OrdinalIgnoreCase)
+                || shName.StartsWith("UI/BlendModes/", StringComparison.OrdinalIgnoreCase)
                 || shName.StartsWith("tk2d/", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -228,6 +249,7 @@ namespace SilksongMobileAPI
                 int repaired = 0;
                 int matchedNative = 0;
                 int usedFallback = 0;
+                List<string> sampleDetails = null;
                 for (int i = 0; i < mats.Count; i++)
                 {
                     var mat = mats[i];
@@ -274,11 +296,19 @@ namespace SilksongMobileAPI
                     repaired++;
                     RepairedShaderCount++;
                     if (isExact) matchedNative++; else usedFallback++;
+                    if (repaired <= 10)
+                    {
+                        if (sampleDetails == null) sampleDetails = new List<string>(10);
+                        sampleDetails.Add($"{mat.name}:{(string.IsNullOrEmpty(shName) ? "<null>" : shName)}->{target.name}[{(isExact ? "exact" : "fb")},q={mat.renderQueue}]");
+                    }
                 }
 
                 if (repaired > 0)
                 {
-                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreShaderGuard] Scene '{scene.name}': rebound {repaired} material(s) to native Android shaders (exact={matchedNative}, fallback={usedFallback}).");
+                    string detailSuffix = sampleDetails != null && sampleDetails.Count > 0
+                        ? " | " + string.Join("; ", sampleDetails)
+                        : string.Empty;
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] Scene '{scene.name}': rebound {repaired} material(s) to native Android shaders (exact={matchedNative}, fallback={usedFallback}, captured={_nativeAndroidShadersByName.Count}){detailSuffix}");
                     SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
                 }
             }

@@ -3956,6 +3956,14 @@ namespace SilksongMobileAPI.CecilCore
                                 if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                             }
                         }
+                        // Shim System.Type.IsAssignableFrom(Type) to prevent IL2CPP native SIGSEGV in Class::IsAssignableFrom / Class::Init(NULL)
+                        if (declFull == "System.Type" && mName == "IsAssignableFrom" && mr.Parameters.Count == 1 &&
+                            mr.Parameters[0].ParameterType.FullName == "System.Type" &&
+                            _harmonyBridgeType != null && (ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt))
+                        {
+                            var m = _harmonyBridgeType.GetMethod("TypeIsAssignableFromSafe", BindingFlags.Static | BindingFlags.Public);
+                            if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
+                        }
                         // Shim Collider2D.CreateMesh(3) and ColorUtility.ToHtmlStringRGB/RGBA
                         if (declFull == "UnityEngine.Collider2D" && mName == "CreateMesh" && mr.Parameters.Count == 3 &&
                             mr.Parameters[0].ParameterType.FullName == "System.Boolean" &&

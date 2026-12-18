@@ -2336,17 +2336,27 @@ namespace SilksongMobileAPI
         private static readonly HashSet<string> _loggedInvalidAssignableTypes = new HashSet<string>(StringComparer.Ordinal);
         private static int _invalidAssignableFlushCount;
 
-        private static bool IsValidRuntimeTypeForAssignable(Type t, out string reason)
+        private static bool IsValidRuntimeTypeForAssignable(Type t, out string reason, int depth = 0)
         {
             reason = null;
             if (t == null) { reason = "null"; return false; }
+            if (depth > 4) { reason = "DepthExceeded"; return false; }
             try
             {
                 var u = t.UnderlyingSystemType;
                 if (u == null) { reason = "UnderlyingSystemType==null"; return false; }
                 if (!ReferenceEquals(u.GetType(), _runtimeTypeType)) { reason = "NonRuntimeType"; return false; }
-                if (u.IsGenericParameter || u.ContainsGenericParameters) { reason = "GenericParam"; return false; }
+                if (u.IsGenericParameter || u.IsGenericTypeDefinition || u.ContainsGenericParameters) { reason = "GenericParam"; return false; }
                 if (u.IsByRef || u.IsPointer) { reason = "ByRefOrPointer"; return false; }
+                if (u.HasElementType)
+                {
+                    var elem = u.GetElementType();
+                    if (!IsValidRuntimeTypeForAssignable(elem, out string elemReason, depth + 1))
+                    {
+                        reason = "Elem:" + (elemReason ?? "invalid");
+                        return false;
+                    }
+                }
                 if (u.TypeHandle.Value == IntPtr.Zero) { reason = "TypeHandle==Zero"; return false; }
                 return true;
             }
@@ -2397,6 +2407,19 @@ namespace SilksongMobileAPI
 
             try
             {
+                // Managed fast-path: value types, primitives, enums, interfaces, and arrays can never be
+                // assigned to a non-root reference class (e.g. NamedVariable, Component, FsmStateAction).
+                if (target.IsClass && !target.IsArray &&
+                    target != typeof(object) && target != typeof(ValueType) &&
+                    target != typeof(Enum) && target != typeof(Array) &&
+                    target != typeof(Delegate) && target != typeof(MulticastDelegate))
+                {
+                    if (candidate.IsPrimitive || candidate.IsEnum || candidate.IsValueType ||
+                        candidate.IsInterface || candidate.IsArray)
+                    {
+                        return false;
+                    }
+                }
                 return target.IsAssignableFrom(candidate);
             }
             catch
