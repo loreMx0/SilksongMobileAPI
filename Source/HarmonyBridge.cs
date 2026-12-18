@@ -6773,12 +6773,51 @@ namespace SilksongMobileAPI
             }
         }
 
-        /// <summary>No-op shim for <see cref="Harmony.UnpatchSelf"/>; runtime adapter chains remain registered.</summary>
-        public static void UnpatchSelf(Harmony harmony) { }
-        /// <summary>No-op shim for <see cref="Harmony.UnpatchID"/>; runtime adapter chains remain registered.</summary>
-        public static void UnpatchId(Harmony harmony, string harmonyID) { }
-        /// <summary>No-op shim for <see cref="Harmony.Unpatch(MethodBase, MethodInfo)"/>; runtime adapter chains remain registered.</summary>
-        public static void UnpatchMethod(Harmony harmony, MethodBase original, MethodInfo patch) { }
+        /// <summary>Unregisters all runtime adapter patches owned by <paramref name="harmony"/>.</summary>
+        public static void UnpatchSelf(Harmony harmony)
+        {
+            try
+            {
+                if (harmony == null) return;
+                string ownerId = GetHarmonyId(harmony);
+                if (!string.IsNullOrEmpty(ownerId))
+                    RuntimeHybridCLRAdapterBuilder.UnregisterAllHooksForOwnerId(ownerId);
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "UnpatchSelf", ex);
+            }
+        }
+
+        /// <summary>Unregisters all runtime adapter patches matching <paramref name="harmonyID"/>.</summary>
+        public static void UnpatchId(Harmony harmony, string harmonyID)
+        {
+            try
+            {
+                string ownerId = !string.IsNullOrEmpty(harmonyID) ? harmonyID : (harmony != null ? GetHarmonyId(harmony) : null);
+                if (!string.IsNullOrEmpty(ownerId))
+                    RuntimeHybridCLRAdapterBuilder.UnregisterAllHooksForOwnerId(ownerId);
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "UnpatchId", ex);
+            }
+        }
+
+        /// <summary>Unregisters a specific <paramref name="patch"/> (or all patches owned by <paramref name="harmony"/>) from <paramref name="original"/>.</summary>
+        public static void UnpatchMethod(Harmony harmony, MethodBase original, MethodInfo patch)
+        {
+            try
+            {
+                if (original == null) return;
+                string ownerId = harmony != null ? GetHarmonyId(harmony) : null;
+                RuntimeHybridCLRAdapterBuilder.RemovePatchFromChain(original, patch, ownerId);
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "UnpatchMethod", ex);
+            }
+        }
 
         /// <summary>Instance shim for <see cref="Harmony.GetPatchedMethods"/> returning all adapter-patched methods.</summary>
         public static IEnumerable<MethodBase> GetPatchedMethods(Harmony harmony)

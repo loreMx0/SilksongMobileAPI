@@ -2855,7 +2855,7 @@ namespace SilksongMobileAPI
         // =====================================================================
         // Native Import / Export Actions (BepInExLoader Integration)
         // =====================================================================
-        private static void InvokeBepInExImportMod()
+        private static void InvokeBepInExImportMod(string customTargetRoot = null, bool hotLoad = true)
         {
             try
             {
@@ -2868,12 +2868,12 @@ namespace SilksongMobileAPI
                 {
                     if (string.IsNullOrEmpty(pickedPath) || !File.Exists(pickedPath))
                     {
-                        SilksongMobileAPIPlugin.LogDiagnosticInfo("[NativeModMenu] Import Mod cancelled or file not found.");
+                        SilksongMobileAPIPlugin.LogDiagnosticInfo("[NativeModMenu] Import cancelled or file not found.");
                         return;
                     }
                     try
                     {
-                        string pluginsRoot = Paths.PluginPath;
+                        string pluginsRoot = !string.IsNullOrEmpty(customTargetRoot) ? customTargetRoot : Paths.PluginPath;
                         if (string.IsNullOrEmpty(pluginsRoot))
                             pluginsRoot = Path.Combine(Paths.BepInExRootPath, "plugins");
                         Directory.CreateDirectory(pluginsRoot);
@@ -2955,25 +2955,28 @@ namespace SilksongMobileAPI
                             InGameModManager.Instance.GlobalStatusMessage = $"Imported {safeName}!";
                             InGameModManager.Instance.ScanInstalledMods();
                         }
-                        SilksongMobileAPIPlugin.PreOrganizeTopLevelPcModDlls();
-                        SilksongMobileAPIPlugin.HotLoadInstalledModDirectory(targetModDir);
-                        if (SilksongMobileAPIPlugin.Instance != null)
-                            SilksongMobileAPIPlugin.Instance.StartCoroutine(CoRescanAfterImport());
+                        if (hotLoad)
+                        {
+                            SilksongMobileAPIPlugin.PreOrganizeTopLevelPcModDlls();
+                            SilksongMobileAPIPlugin.HotLoadInstalledModDirectory(targetModDir);
+                            if (SilksongMobileAPIPlugin.Instance != null)
+                                SilksongMobileAPIPlugin.Instance.StartCoroutine(CoRescanAfterImport());
+                        }
                     }
                     catch (Exception ex)
                     {
-                        SilksongMobileAPIPlugin.LogDiagnosticError($"[NativeModMenu] Import Mod failed: {ex.Message}");
+                        SilksongMobileAPIPlugin.LogDiagnosticError($"[NativeModMenu] Import failed: {ex.Message}");
                     }
                 }, allowedTypes);
             }
             catch (Exception ex)
             {
-                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[NativeModMenu] Import Mod picker notice: {ex.Message}");
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[NativeModMenu] Import picker notice: {ex.Message}");
             }
         }
 
         /// <summary>
-        /// Ensures the <c>Stitchwork/Skins</c> directory exists before launching plugin/skin import.
+        /// Ensures the <c>Stitchwork/Skins</c> directory exists and imports the chosen skin archive directly into it.
         /// </summary>
         private static void InvokeImportSkin()
         {
@@ -2981,7 +2984,7 @@ namespace SilksongMobileAPI
             {
                 string stitchSkinsDir = Path.Combine(Paths.PluginPath, "Stitchwork", "Skins");
                 Directory.CreateDirectory(stitchSkinsDir);
-                InvokeBepInExImportMod();
+                InvokeBepInExImportMod(stitchSkinsDir, hotLoad: false);
             }
             catch (System.Exception __apiEx_17) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L2492", __apiEx_17); }
         }
@@ -3865,8 +3868,15 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.62";
+        public const string CurrentVersionText = "2.9.8.63";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
+
+        private static string AppendCacheBuster(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return url;
+            string sep = url.IndexOf('?') >= 0 ? "&t=" : "?t=";
+            return url + sep + DateTime.UtcNow.Ticks;
+        }
 
         /// <summary>True while an asynchronous manifest version check is in flight.</summary>
         public static bool IsChecking { get; private set; }
@@ -3992,7 +4002,7 @@ namespace SilksongMobileAPI
         {
             IsChecking = true;
             StatusMessage = "Checking GitHub for IRIS updates...";
-            string url = GetManifestUrl() + "?t=" + DateTime.UtcNow.Ticks;
+            string url = AppendCacheBuster(GetManifestUrl());
             using (UnityWebRequest req = UnityWebRequest.Get(url))
             {
                 req.timeout = 12;
@@ -4357,7 +4367,7 @@ namespace SilksongMobileAPI
             }
 
             string manifestUrl = GetManifestUrl();
-            string dllUrl = GetDllUrlFromManifest(manifestUrl) + "?t=" + DateTime.UtcNow.Ticks;
+            string dllUrl = AppendCacheBuster(GetDllUrlFromManifest(manifestUrl));
             byte[] dllBytes = null;
             using (UnityWebRequest req = UnityWebRequest.Get(dllUrl))
             {
@@ -4399,7 +4409,7 @@ namespace SilksongMobileAPI
 
             // Fetch latest plugin.json so the local manifest version stays synchronized with IRIS.dll
             string manifestJson = null;
-            using (UnityWebRequest mReq = UnityWebRequest.Get(manifestUrl + "?t=" + DateTime.UtcNow.Ticks))
+            using (UnityWebRequest mReq = UnityWebRequest.Get(AppendCacheBuster(manifestUrl)))
             {
                 mReq.timeout = 12;
                 var mop = mReq.SendWebRequest();
@@ -4419,7 +4429,9 @@ namespace SilksongMobileAPI
                 File.WriteAllBytes(tmpPath, dllBytes);
                 if (File.Exists(dllPath))
                 {
-                    try { File.Copy(dllPath, bakPath, true); } catch { }
+                    File.Copy(dllPath, bakPath, true);
+                    if (!File.Exists(bakPath))
+                        throw new IOException("Failed to create IRIS.dll.bak backup before replacing IRIS.dll.");
                     File.Delete(dllPath);
                 }
                 File.Move(tmpPath, dllPath);

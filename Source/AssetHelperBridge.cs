@@ -15659,20 +15659,10 @@ namespace SilksongMobileAPI
             }
         }
 
-        /// <summary>Returns true when HK1 low-RAM mode is enabled by config or auto-detected on <= 4 GB RAM devices.</summary>
+        /// <summary>HK1 low-RAM mode is always enabled on Android to prevent OOM kills.</summary>
         internal static bool IsHkLowRamActive()
         {
-            if (SilksongMobileAPIPlugin.CfgHkLowRamMode != null && SilksongMobileAPIPlugin.CfgHkLowRamMode.Value)
-                return true;
-            try
-            {
-                int sysMem = SystemInfo.systemMemorySize;
-                return sysMem > 0 && sysMem <= 4096;
-            }
-            catch
-            {
-                return false;
-            }
+            return true;
         }
 
         /// <summary>Triggers controlled asset/bundle/GC cleanup before heavy HK1 scene transitions.</summary>

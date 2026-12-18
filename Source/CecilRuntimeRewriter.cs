@@ -39,7 +39,6 @@ namespace SilksongMobileAPI
         public static void EnsureInitialized()
         {
             if (_initialized) return;
-            _initialized = true;
 
             try
             {
@@ -62,7 +61,15 @@ namespace SilksongMobileAPI
                     _emitFieldRefMethod = engineType.GetMethod("EmitFieldRefGetterMethod", BindingFlags.Static | BindingFlags.Public);
                     _emitStaticFieldRefMethod = engineType.GetMethod("EmitStaticFieldRefGetterMethod", BindingFlags.Static | BindingFlags.Public);
                     _synthesizeUnifiedFsmUtilMethod = engineType.GetMethod("SynthesizeUnifiedFsmUtilAssembly", BindingFlags.Static | BindingFlags.Public);
-                    SilksongMobileAPIPlugin.LogDiagnosticInfo("Bound SilksongMobileAPI.CecilCore engine.");
+                    if (_rewriteAssemblyBytesMethod != null)
+                    {
+                        _initialized = true;
+                        SilksongMobileAPIPlugin.LogDiagnosticInfo("Bound SilksongMobileAPI.CecilCore engine.");
+                    }
+                    else
+                    {
+                        SilksongMobileAPIPlugin.LogDiagnosticError("[CecilRuntimeRewriter] Bound CecilEngine type but RewritePCModAssembly method was not found.");
+                    }
                 }
             }
             catch (Exception ex)

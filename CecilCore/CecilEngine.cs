@@ -295,13 +295,13 @@ namespace SilksongMobileAPI.CecilCore
                             // Prune stale .cecil_cache_* directories from previous IRIS builds
                             foreach (var oldP in Directory.GetDirectories(parentDir, ".cecil_cache_*"))
                             {
-                                if (string.Equals(Path.GetFileName(oldP), ".cecil_cache_v29852", StringComparison.Ordinal)) continue;
+                                if (string.Equals(Path.GetFileName(oldP), ".cecil_cache_v29863", StringComparison.Ordinal)) continue;
                                 try { Directory.Delete(oldP, true); } catch { }
                             }
                         }
                         catch { }
                         // Key cache by filename, byte length, 64-bit FNV-1a digest, and rt/std load mode
-                        cacheDir = Path.Combine(parentDir, ".cecil_cache_v29852");
+                        cacheDir = Path.Combine(parentDir, ".cecil_cache_v29863");
                         ulong fnv = ComputeFnv1a64(rawBytes);
                         string modeTag = preAlreadyLoaded ? "rt" : "std";
                         cachePrefix = Path.Combine(cacheDir, $"{shortFileName}_{rawBytes.Length}_{fnv:X16}_{modeTag}");
@@ -317,7 +317,7 @@ namespace SilksongMobileAPI.CecilCore
             using (var msIn = new MemoryStream(rawBytes, writable: false))
             {
                 var readerParams = new ReaderParameters { ReadWrite = false, InMemory = true, ReadingMode = ReadingMode.Deferred };
-                var asmDef = AssemblyDefinition.ReadAssembly(msIn, readerParams);
+                using var asmDef = AssemblyDefinition.ReadAssembly(msIn, readerParams);
                 var mod = asmDef.MainModule;
                 string origModName = asmDef.Name.Name ?? shortFileName;
 
@@ -8364,7 +8364,7 @@ namespace SilksongMobileAPI.CecilCore
                 byte[] apiBytes = File.ReadAllBytes(mainApiDllPath);
                 using (var msIn = new MemoryStream(apiBytes, writable: false))
                 {
-                    var asmDef = AssemblyDefinition.ReadAssembly(msIn, new ReaderParameters { ReadWrite = false, InMemory = true, ReadingMode = ReadingMode.Immediate });
+                    using var asmDef = AssemblyDefinition.ReadAssembly(msIn, new ReaderParameters { ReadWrite = false, InMemory = true, ReadingMode = ReadingMode.Immediate });
                     var mod = asmDef.MainModule;
                     asmDef.Name.Name = "Silksong.FsmUtil";
                     asmDef.Name.Version = new Version(0, 3, 17, 0);

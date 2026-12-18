@@ -356,6 +356,47 @@ namespace SilksongMobileAPI
             return removed;
         }
 
+        /// <summary>
+        /// Removes all prefixes, postfixes, and finalizers registered under <paramref name="ownerId"/> across all hook chains.
+        /// </summary>
+        public static int UnregisterAllHooksForOwnerId(string ownerId)
+        {
+            if (string.IsNullOrEmpty(ownerId)) return 0;
+            int removedCount = 0;
+            MethodHookChain[] allChains;
+            lock (_chainsByKey)
+            {
+                allChains = _chainsByKey.Values.ToArray();
+            }
+
+            for (int i = 0; i < allChains.Length; i++)
+            {
+                var chain = allChains[i];
+                if (chain == null) continue;
+                bool changed = false;
+                lock (chain.Prefixes)
+                {
+                    int n = chain.Prefixes.RemoveAll(p => string.Equals(p.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
+                    if (n > 0) { chain.PrefixArray = chain.Prefixes.ToArray(); removedCount += n; changed = true; }
+                }
+                lock (chain.Postfixes)
+                {
+                    int n = chain.Postfixes.RemoveAll(p => string.Equals(p.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
+                    if (n > 0) { chain.PostfixArray = chain.Postfixes.ToArray(); removedCount += n; changed = true; }
+                }
+                lock (chain.Finalizers)
+                {
+                    int n = chain.Finalizers.RemoveAll(p => string.Equals(p.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
+                    if (n > 0) { chain.FinalizerArray = chain.Finalizers.ToArray(); removedCount += n; changed = true; }
+                }
+                if (changed)
+                {
+                    UpdateChainFastPathFlags(chain);
+                }
+            }
+            return removedCount;
+        }
+
         // Thread-local flag and generic tracker stubs used to detect whether a MonoMod detour invokes its orig delegate.
         [ThreadStatic]
         private static bool _monoModOrigCalled;

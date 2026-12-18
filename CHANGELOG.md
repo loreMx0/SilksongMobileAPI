@@ -1,5 +1,22 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.63] - 2026-12-18
+
+### Fixed & Improved
+- **CecilCore Cache & Disposal (`CecilEngine`, `CecilRuntimeRewriter`, `EmbeddedPayloads`)**:
+  - Bumped Cecil disk cache folder to `.cecil_cache_v29863` so stale pre-v2.9.8.52 cached DLLs are pruned and rebuilt with all latest IL rewrite rules.
+  - Disposed `AssemblyDefinition` instances via `using` in `RewritePCModAssembly` and `SynthesizeUnifiedFsmUtilAssembly` to reduce startup memory retention.
+  - Fixed `CecilRuntimeRewriter.EnsureInitialized()` to only set `_initialized = true` after `CecilEngine` methods bind successfully so transient failures do not permanently lock out rewriting.
+- **Harmony Unpatch Support (`HarmonyBridge`, `RuntimeHybridCLRAdapterBuilder`)**:
+  - Implemented `UnpatchSelf`, `UnpatchId`, and `UnpatchMethod` backed by `UnregisterAllHooksForOwnerId` and `RemovePatchFromChain` instead of empty no-ops.
+- **OTA Updater & Skin Importer (`InGameModMenu`)**:
+  - Hardened `.bak` rollback in `CoDownloadAndApplyUpdate` so `IRIS.dll` is never deleted unless `IRIS.dll.bak` is successfully created first.
+  - Fixed cache-buster query appending (`?t=` vs `&t=`) for manifest and DLL URLs that already contain query parameters.
+  - Fixed `InvokeImportSkin()` to extract skin archives directly into `Stitchwork/Skins/` instead of `BepInEx/plugins/`.
+- **Always-On Low-RAM Mode & Build Metadata (`AssetHelperBridge`, `SilksongMobileAPI.csproj`)**:
+  - Enforced `IsHkLowRamActive()` to always return `true` so HK1 low-RAM memory protection stays active on all Android devices.
+  - Aligned `.csproj` `<Version>` and `<FileVersion>` to `2.9.8.63`.
+
 ## [v2.9.8.62] - 2026-12-16
 
 ### Changed
