@@ -2976,15 +2976,15 @@ namespace SilksongMobileAPI
         }
 
         /// <summary>
-        /// Ensures the <c>Stitchwork/Skins</c> directory exists and imports the chosen skin archive directly into it.
+        /// Ensures the <c>PatchWork/Skins</c> directory exists and imports the chosen skin archive directly into it.
         /// </summary>
         private static void InvokeImportSkin()
         {
             try
             {
-                string stitchSkinsDir = Path.Combine(Paths.PluginPath, "Stitchwork", "Skins");
-                Directory.CreateDirectory(stitchSkinsDir);
-                InvokeBepInExImportMod(stitchSkinsDir, hotLoad: false);
+                string skinsDir = Path.Combine(Paths.PluginPath, "PatchWork", "Skins");
+                Directory.CreateDirectory(skinsDir);
+                InvokeBepInExImportMod(skinsDir, hotLoad: false);
             }
             catch (System.Exception __apiEx_17) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L2492", __apiEx_17); }
         }
@@ -3868,7 +3868,7 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.63";
+        public const string CurrentVersionText = "2.9.8.64";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
         private static string AppendCacheBuster(string url)

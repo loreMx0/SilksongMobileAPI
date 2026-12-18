@@ -4369,7 +4369,7 @@ namespace Silksong.UnityHelper.Util
 }
 
 // ============================================================================
-// 9. Unity 6000.0.50+ UnityEngine.Networking.DownloadedTextureParams Shim (for Original Stitchwork 0.9.1)
+// 9. Unity 6000.0.50+ UnityEngine.Networking.DownloadedTextureParams Shim (Unity 6000 compatibility)
 // ============================================================================
 namespace UnityEngine.Networking
 {

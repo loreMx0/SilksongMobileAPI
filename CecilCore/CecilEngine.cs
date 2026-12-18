@@ -295,13 +295,13 @@ namespace SilksongMobileAPI.CecilCore
                             // Prune stale .cecil_cache_* directories from previous IRIS builds
                             foreach (var oldP in Directory.GetDirectories(parentDir, ".cecil_cache_*"))
                             {
-                                if (string.Equals(Path.GetFileName(oldP), ".cecil_cache_v29863", StringComparison.Ordinal)) continue;
+                                if (string.Equals(Path.GetFileName(oldP), ".cecil_cache_v29864", StringComparison.Ordinal)) continue;
                                 try { Directory.Delete(oldP, true); } catch { }
                             }
                         }
                         catch { }
                         // Key cache by filename, byte length, 64-bit FNV-1a digest, and rt/std load mode
-                        cacheDir = Path.Combine(parentDir, ".cecil_cache_v29863");
+                        cacheDir = Path.Combine(parentDir, ".cecil_cache_v29864");
                         ulong fnv = ComputeFnv1a64(rawBytes);
                         string modeTag = preAlreadyLoaded ? "rt" : "std";
                         cachePrefix = Path.Combine(cacheDir, $"{shortFileName}_{rawBytes.Length}_{fnv:X16}_{modeTag}");
@@ -624,7 +624,7 @@ namespace SilksongMobileAPI.CecilCore
             int inlinedCallSites = 0;
             foreach (var td in allTypes)
             {
-                    // Redirect Application.dataPath -> Application.persistentDataPath so Stitchwork stores files in writable Android storage
+                    // Redirect Application.dataPath -> Application.persistentDataPath so mods store files in writable Android storage
                 foreach (var md in td.Methods)
                 {
                     if (!md.HasBody) continue;
@@ -1040,7 +1040,7 @@ namespace SilksongMobileAPI.CecilCore
 
         /// <summary>
         /// Applies targeted per-mod IL compatibility fixes and Android adaptations across known PC mods
-        /// (RebalancedCrests, SSMP, SsmpVoiceChat, BouncyCastle, RevoltAndDevotion, WeaverCrest, Stitchwork,
+        /// (RebalancedCrests, SSMP, SsmpVoiceChat, BouncyCastle, RevoltAndDevotion, WeaverCrest,
         /// PhantinelBoss, LostAndChained, PaleAutomaton, FinalJudge, PharloomFishing, CustomFont, etc.).
         /// </summary>
         private static void SanitizeModSpecificBugs(string origModName, ModuleDefinition mod, AssemblyNameReference mobileApiRef)
@@ -1341,319 +1341,8 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
                 }
-                // E0. Stitchwork (0.9.1): Disable 272 MB Mono heap pre-allocation (PrewarmMonoHeap / PrewarmHeap / get_HeapReserveMB) to save mobile RAM!
-                if (td.FullName.StartsWith("Stitchwork.", StringComparison.Ordinal))
-                {
-                    foreach (var md in td.Methods)
-                    {
-                        if ((md.Name == "PrewarmMonoHeap" || md.Name == "PrewarmHeap" || md.Name == "get_HeapReserveMB") && md.HasBody)
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            var il = md.Body.GetILProcessor();
-                            if (md.ReturnType.FullName == "System.Int32" || md.ReturnType.FullName == "System.Boolean")
-                                il.Emit(OpCodes.Ldc_I4_0);
-                            else if (md.ReturnType.FullName == "System.Int64")
-                            {
-                                il.Emit(OpCodes.Ldc_I4_0);
-                                il.Emit(OpCodes.Conv_I8);
-                            }
-                            else if (md.ReturnType.FullName != "System.Void")
-                                il.Emit(OpCodes.Ldnull);
-                            il.Emit(OpCodes.Ret);
-                            LogInfo($"[PCMod:{origModName}] Disabled Stitchwork 272 MB heap pre-allocation ({td.Name}.{md.Name}) to conserve mobile RAM.");
-                        }
-                    }
-                }
-                // E1. Stitchwork (0.9.1): Writable Android working root, safe DirectoryWatcher, built-in font, and touch-visible EdgeTabShell pull-tabs
-                if (td.FullName == "Stitchwork.Plugin")
-                {
-                    foreach (var md in td.Methods)
-                    {
-                        if (md.Name == "ConfiguredRoot" && md.HasBody)
-                        {
-                            var ins = md.Body.Instructions;
-                            for (int i = 0; i < ins.Count; i++)
-                            {
-                                if (ins[i].OpCode == OpCodes.Call &&
-                                    ins[i].Operand is MethodReference mr &&
-                                    mr.Name == "get_dataPath" &&
-                                    mr.DeclaringType?.FullName == "UnityEngine.Application")
-                                {
-                                    ins[i].Operand = new MethodReference("get_persistentDataPath", mod.TypeSystem.String, mr.DeclaringType) { HasThis = false };
-                                }
-                            }
-                            LogInfo($"[PCMod:{origModName}] Redirected Stitchwork.Plugin.ConfiguredRoot dataPath -> persistentDataPath for writable Android storage.");
-                        }
-                    }
-                }
-                // Guard Stitchwork DirectoryWatcher.Start against missing directory throws on Android (Pop exception, Ret)
-                else if (td.FullName == "Stitchwork.Watchers.DirectoryWatcher")
-                {
-                    foreach (var md in td.Methods)
-                    {
-                        if (md.Name == "Start" && md.HasBody)
-                        {
-                            var ins = md.Body.Instructions;
-                            for (int i = 0; i + 1 < ins.Count; i++)
-                            {
-                                if (ins[i].OpCode == OpCodes.Newobj &&
-                                    ins[i].Operand is MethodReference mr &&
-                                    mr.DeclaringType?.FullName == "System.IO.DirectoryNotFoundException" &&
-                                    ins[i + 1].OpCode == OpCodes.Throw)
-                                {
-                                    ins[i].OpCode = OpCodes.Pop;
-                                    ins[i].Operand = null;
-                                    ins[i + 1].OpCode = OpCodes.Ret;
-                                    ins[i + 1].Operand = null;
-                                    LogInfo($"[PCMod:{origModName}] Guarded Stitchwork DirectoryWatcher.Start against missing directory exceptions on Android.");
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                // Redirect Stitchwork FabricUI font lookup to GetFallbackFont() and disable desktop EventSystem overrides
-                else if (td.FullName == "Stitchwork.GUI.FabricUI")
-                {
-                    foreach (var md in td.Methods)
-                    {
-                        if (!md.HasBody) continue;
-                        if (md.Name == "FindGameFont")
-                        {
-                            var getFallbackFontMi = _harmonyBridgeType?.GetMethod("GetFallbackFont", BindingFlags.Static | BindingFlags.Public);
-                            if (getFallbackFontMi != null)
-                            {
-                                md.Body.Variables.Clear();
-                                md.Body.ExceptionHandlers.Clear();
-                                md.Body.Instructions.Clear();
-                                var il = md.Body.GetILProcessor();
-                                il.Emit(OpCodes.Call, mod.ImportReference(getFallbackFontMi));
-                                il.Emit(OpCodes.Ret);
-                                LogInfo($"[PCMod:{origModName}] Patched Stitchwork FabricUI.FindGameFont -> HarmonyBridge.GetFallbackFont() for visible mobile fonts.");
-                            }
-                        }
-                        else if ((md.Name == "MakeEventSystemCurrent" || md.Name == "RestoreEventSystem" || md.Name == "EnsureEventSystem") &&
-                                 md.ReturnType.FullName == "System.Void")
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            var il = md.Body.GetILProcessor();
-                            il.Emit(OpCodes.Ret);
-                            LogInfo($"[PCMod:{origModName}] Stubbed Stitchwork FabricUI.{md.Name} so Silksong's native EventSystem handles touch input.");
-                        }
-                    }
-                }
-                // Customize Stitchwork EdgeTabShell for touch UI: expand tab labels, keep revealed, wire uGUI Buttons
-                else if (td.FullName == "Stitchwork.GUI.EdgeTabShell")
-                {
-                    var attachTabBtnMi = _harmonyBridgeType?.GetMethod("AttachStitchworkTabButton", BindingFlags.Static | BindingFlags.Public);
-                    var invokeActivateSafeMi = _harmonyBridgeType?.GetMethod("InvokeStitchworkTabActivateSafe", BindingFlags.Static | BindingFlags.Public);
-
-                    foreach (var md in td.Methods)
-                    {
-                        if (!md.HasBody) continue;
-                        if (md.Name == "get_Compact" && md.ReturnType.FullName == "System.Boolean")
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            var il = md.Body.GetILProcessor();
-                            il.Emit(OpCodes.Ldc_I4_0);
-                            il.Emit(OpCodes.Ret);
-                            LogInfo($"[PCMod:{origModName}] Patched Stitchwork EdgeTabShell.get_Compact -> false so all top tabs display full text labels.");
-                        }
-                        else if (md.Name == "get_Revealed" && md.ReturnType.FullName == "System.Boolean")
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            var il = md.Body.GetILProcessor();
-                            il.Emit(OpCodes.Ldc_I4_1);
-                            il.Emit(OpCodes.Ret);
-                        }
-                        else if (md.Name == "Hide" && md.ReturnType.FullName == "System.Void")
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            var il = md.Body.GetILProcessor();
-                            il.Emit(OpCodes.Ret);
-                        }
-                        else if (md.Name == "Build")
-                        {
-                            var ins = md.Body.Instructions;
-                            for (int i = 0; i + 1 < ins.Count; i++)
-                            {
-                                if (ins[i].OpCode == OpCodes.Ldc_I4_1 &&
-                                    ins[i + 1].OpCode == OpCodes.Call &&
-                                    ins[i + 1].Operand is MethodReference mr &&
-                                    mr.Name == "BuildTab")
-                                {
-                                    ins[i].OpCode = OpCodes.Ldc_I4_0;
-                                    LogInfo($"[PCMod:{origModName}] Patched Stitchwork EdgeTabShell.Build so Settings tab (id=7) also displays its text label.");
-                                }
-                            }
-                        }
-                        else if (md.Name == "BuildTab" && attachTabBtnMi != null)
-                        {
-                            var il = md.Body.GetILProcessor();
-                            var ins = md.Body.Instructions;
-                            for (int i = 0; i < ins.Count; i++)
-                                ExpandShortBranchIfNeeded(ins[i]);
-                            var importedAttach = mod.ImportReference(attachTabBtnMi);
-                            for (int i = 0; i < ins.Count; i++)
-                            {
-                                if (ins[i].OpCode == OpCodes.Ret)
-                                {
-                                    var callIns = il.Create(OpCodes.Call, importedAttach);
-                                    il.InsertBefore(ins[i], callIns);
-                                    i++;
-                                }
-                            }
-                            LogInfo($"[PCMod:{origModName}] Wired native uGUI touch Button onto Stitchwork EdgeTabShell.BuildTab.");
-                        }
-                        else if (md.Name == "Tick")
-                        {
-                            var ins = md.Body.Instructions;
-                            for (int i = 0; i < ins.Count; i++)
-                            {
-                                if (ins[i].OpCode == OpCodes.Ldsfld &&
-                                    ins[i].Operand is FieldReference fr &&
-                                    fr.Name == "ShowDevHub")
-                                {
-                                    ins[i].OpCode = OpCodes.Ldc_I4_1;
-                                    ins[i].Operand = null;
-                                }
-                                else if (ins[i].OpCode == OpCodes.Call &&
-                                         ins[i].Operand is MethodReference mr &&
-                                         mr.Name == "Activate" &&
-                                         invokeActivateSafeMi != null)
-                                {
-                                    ins[i].Operand = mod.ImportReference(invokeActivateSafeMi);
-                                }
-                            }
-                            LogInfo($"[PCMod:{origModName}] Patched Stitchwork EdgeTabShell.Tick for mobile touch activation.");
-                        }
-                    }
-                }
-                else if (td.FullName == "Stitchwork.GUI.Kit.KitButton" || td.FullName == "Stitchwork.GUI.Kit.KitClickable")
-                {
-                    var attachKitBtnMi = _harmonyBridgeType?.GetMethod("AttachStitchworkKitButton", BindingFlags.Static | BindingFlags.Public);
-                    if (attachKitBtnMi != null)
-                    {
-                        var importedAttachKit = mod.ImportReference(attachKitBtnMi);
-                        // Wire AttachStitchworkKitButton into KitButton.Build and synthesize KitClickable.OnEnable()
-                        if (td.Name == "KitButton")
-                        {
-                            foreach (var md in td.Methods)
-                            {
-                                if (md.Name == "Build" && md.HasBody)
-                                {
-                                    var il = md.Body.GetILProcessor();
-                                    var ins = md.Body.Instructions;
-                                    for (int i = 0; i < ins.Count; i++)
-                                        ExpandShortBranchIfNeeded(ins[i]);
-                                    for (int i = 0; i < ins.Count; i++)
-                                    {
-                                        if (ins[i].OpCode == OpCodes.Ret)
-                                        {
-                                            var retIns = ins[i];
-                                            il.InsertBefore(retIns, il.Create(OpCodes.Ldarg_0));
-                                            il.InsertBefore(retIns, il.Create(OpCodes.Call, importedAttachKit));
-                                            i += 2;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        else if (td.Name == "KitClickable" && !td.Methods.Any(m => m.Name == "OnEnable"))
-                        {
-                            var onEnableMd = new MethodDefinition(
-                                "OnEnable",
-                                Mono.Cecil.MethodAttributes.Public | Mono.Cecil.MethodAttributes.HideBySig,
-                                mod.TypeSystem.Void);
-                            var il = onEnableMd.Body.GetILProcessor();
-                            il.Emit(OpCodes.Ldarg_0);
-                            il.Emit(OpCodes.Call, importedAttachKit);
-                            il.Emit(OpCodes.Ret);
-                            td.Methods.Add(onEnableMd);
-                        }
-                    }
-                }
-                // Stub Stitchwork KitLetterSpacing, HealthCheck.ReadPinSuffix, and TexUtil.Initialize (CPU fallback flags)
-                else if (td.FullName == "Stitchwork.GUI.Kit.KitLetterSpacing")
-                {
-                    foreach (var md in td.Methods)
-                    {
-                        if (!md.HasBody) continue;
-                        if (md.Name == "Set")
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            var il = md.Body.GetILProcessor();
-                            il.Emit(OpCodes.Ldnull);
-                            il.Emit(OpCodes.Ret);
-                        }
-                        else if (md.Name == "ModifyMesh" && md.ReturnType.FullName == "System.Void")
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            md.Body.GetILProcessor().Emit(OpCodes.Ret);
-                        }
-                    }
-                }
-                else if (td.FullName == "Stitchwork.Util.HealthCheck")
-                {
-                    foreach (var md in td.Methods)
-                    {
-                        if (md.Name == "ReadPinSuffix" && md.HasBody && md.ReturnType.FullName == "System.String")
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            var il = md.Body.GetILProcessor();
-                            il.Emit(OpCodes.Ldstr, "");
-                            il.Emit(OpCodes.Ret);
-                            LogInfo($"[PCMod:{origModName}] Stubbed Stitchwork HealthCheck.ReadPinSuffix -> empty string (avoids stripped AssemblyMetadataAttribute.get_Key on Android).");
-                        }
-                    }
-                }
-                else if (td.FullName == "Stitchwork.Util.TexUtil")
-                {
-                    var rotProp = td.Properties.FirstOrDefault(p => p.Name == "RotateShaderUnsupported")?.SetMethod
-                               ?? td.Methods.FirstOrDefault(m => m.Name == "set_RotateShaderUnsupported");
-                    var chrProp = td.Properties.FirstOrDefault(p => p.Name == "ChromaLightUnsupported")?.SetMethod
-                               ?? td.Methods.FirstOrDefault(m => m.Name == "set_ChromaLightUnsupported");
-                    foreach (var md in td.Methods)
-                    {
-                        if (md.Name == "Initialize" && md.HasBody && md.ReturnType.FullName == "System.Void")
-                        {
-                            md.Body.Variables.Clear();
-                            md.Body.ExceptionHandlers.Clear();
-                            md.Body.Instructions.Clear();
-                            var il = md.Body.GetILProcessor();
-                            if (rotProp != null)
-                            {
-                                il.Emit(OpCodes.Ldc_I4_1);
-                                il.Emit(OpCodes.Call, rotProp);
-                            }
-                            if (chrProp != null)
-                            {
-                                il.Emit(OpCodes.Ldc_I4_1);
-                                il.Emit(OpCodes.Call, chrProp);
-                            }
-                            il.Emit(OpCodes.Ret);
-                            LogInfo($"[PCMod:{origModName}] Patched Stitchwork TexUtil.Initialize to use CPU fallback without loading PC shader AssetBundle.");
-                        }
-                    }
-                }
                 // Patch PhantinelBossPlugin: unhook activeSceneChanged and bypass save-file progression gate
-                else if (td.FullName == "PhantinelBoss.PhantinelBossPlugin")
+                if (td.FullName == "PhantinelBoss.PhantinelBossPlugin")
                 {
                     var harmonyField = td.Fields.FirstOrDefault(f => f.Name == "_harmony");
                     var patchesType = mod.GetType("PhantinelBoss.PhantomAndSentiPatches");
@@ -3273,7 +2962,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                         }
 
-                        // 0a. BepInEx.Paths.get_ProcessName & System.MemoryExtensions.SequenceEqual<T> bridges for Stitchwork
+                        // 0a. BepInEx.Paths.get_ProcessName & System.MemoryExtensions.SequenceEqual<T> compatibility bridges
                         if (declFull == "BepInEx.Paths" && mName == "get_ProcessName" && mr.Parameters.Count == 0 && _harmonyBridgeType != null)
                         {
                             var m = _harmonyBridgeType.GetMethod("GetBepInExProcessName", BindingFlags.Static | BindingFlags.Public);
@@ -3399,7 +3088,7 @@ namespace SilksongMobileAPI.CecilCore
                             }
                         }
 
-                        // 0b. Stitchwork 0.9.1 bridges: UnityWebRequestTexture.GetTexture(string, DownloadedTextureParams) & ColorCorrectionCurves.UpdateMaterial()
+                        // 0b. Unity 6000 texture/color compatibility bridges: UnityWebRequestTexture.GetTexture(string, DownloadedTextureParams) & ColorCorrectionCurves.UpdateMaterial()
                         if (declFull == "UnityEngine.Networking.UnityWebRequestTexture" && mName == "GetTexture" &&
                             mr.Parameters.Count == 2 && mr.Parameters[1].ParameterType.Name == "DownloadedTextureParams" &&
                             _assetHelperBridgeType != null)
@@ -7097,28 +6786,6 @@ namespace SilksongMobileAPI.CecilCore
                         }
                     }
 
-                    }
-
-                    // 19b. Stitchwork UI scaling: lower GUIHelper.get_Scale minimum clamp from 0.75f to 0.35f so lowering in-game resolution on mobile keeps Stitchwork UI at exact 1080p proportions
-                    if (td.FullName == "Stitchwork.GUI.GUIHelper" && md.Name == "get_Scale")
-                    {
-                        for (int k = 0; k < instrs.Count; k++)
-                        {
-                            if (instrs[k].OpCode == OpCodes.Ldc_R4 && instrs[k].Operand is float fVal && Math.Abs(fVal - 0.75f) < 0.001f)
-                            {
-                                instrs[k].Operand = 0.35f;
-                                count++;
-                            }
-                        }
-                    }
-                    // Disable Stitchwork ScreenSizeWatch.Tick so mobile resolution changes don't overwrite scaled layout
-                    if (td.FullName == "Stitchwork.GUI.ScreenSizeWatch" && md.Name == "Tick" && md.ReturnType.FullName == "System.Void")
-                    {
-                        md.Body.Instructions.Clear();
-                        md.Body.Variables.Clear();
-                        md.Body.ExceptionHandlers.Clear();
-                        il.Emit(OpCodes.Ret);
-                        count++;
                     }
 
                     // 20. Resolution-independent scaling for all PC Mod OnGUI() methods (fixes oversized/tiny UI across resolutions)

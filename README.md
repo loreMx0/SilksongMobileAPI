@@ -2,7 +2,7 @@
 
 On-device compatibility layer for running PC BepInEx, Harmony, and MonoMod mods on *Hollow Knight: Silksong* for Android (`com.game.silksong`).
 
-[![Version](https://img.shields.io/badge/IRIS-v2.9.8.63-3b3f46?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/IRIS-v2.9.8.64-3b3f46?style=flat-square)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/Android-ARM64-3b3f46?style=flat-square)](#installation)
 [![License](https://img.shields.io/badge/License-MIT-3b3f46?style=flat-square)](LICENSE)
 

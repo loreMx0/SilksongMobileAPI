@@ -13,7 +13,7 @@
 //   - Mod-specific runtime guards & adapters (Needolin/Silk Specials FSM, custom
 //     NailSlash hitboxes, Stylemeter, BossRush, Weaver_Crest, CrossStitchMadness,
 //     RebalancedCrests, PrimedSentinel/Auric Aegis, TripleProjectiles,
-//     PharloomFishing, Stitchwork, and SSMP)
+//     PharloomFishing, and SSMP)
 // ==============================================================================
 using System;
 using System.Collections;
@@ -3137,7 +3137,6 @@ namespace SilksongMobileAPI
         private static FieldInfo _invCrestDescDisplayField;
         private static bool _langFieldResolved;
         private static bool _tmpHookInstalled;
-        private static bool _syncedIntoStitchwork;
         private static int _lastSyncedSheetCount = -1;
         private static object _lastSyncedEntrySheetsRef;
         private static readonly Regex _i18nBangTokenRegex = new Regex(@"!!([^!<>]+)!!", RegexOptions.Compiled);
@@ -4609,7 +4608,7 @@ namespace SilksongMobileAPI
 
         /// <summary>
         /// Injects all registered mod localization overrides into <c>Language._currentEntrySheets</c>
-        /// and (once) into Stitchwork dialogue dictionaries, deduplicating work when the sheet reference
+        /// deduplicating work when the sheet reference
         /// and count have not changed.
         /// </summary>
         public static void SyncModLocalizationIntoGame()
@@ -4677,48 +4676,6 @@ namespace SilksongMobileAPI
                     }
                 }
 
-                // Also sync into Stitchwork DialogueHandler dictionaries once if Stitchwork is loaded
-                if (!_syncedIntoStitchwork)
-                {
-                    _syncedIntoStitchwork = true;
-                    foreach (var asm in SilksongMobileAPI.HarmonyBridge.GetCachedLoadedAssemblies())
-                    {
-                        string an = asm.GetName().Name ?? "";
-                        if (an.IndexOf("Stitchwork", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                        foreach (var t in asm.GetTypes())
-                        {
-                            if (t == null || t.Name.IndexOf("Dialogue", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                            foreach (var f in t.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
-                            {
-                                try
-                                {
-                                    var val = f.GetValue(null);
-                                    if (val is Dictionary<string, Dictionary<string, string>> nestedDict && nestedDict.Count > 0)
-                                    {
-                                        foreach (var kv in _i18nOverridesBySheet)
-                                        {
-                                            if (!nestedDict.TryGetValue(kv.Key, out var sub) || sub == null)
-                                            {
-                                                sub = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                                                nestedDict[kv.Key] = sub;
-                                            }
-                                            foreach (var entry in kv.Value)
-                                                sub[entry.Key] = entry.Value;
-                                        }
-                                        _syncedIntoStitchwork = true;
-                                    }
-                                    else if (val is Dictionary<string, string> flatDict && flatDict.Count > 0)
-                                    {
-                                        foreach (var kv in _i18nFlatKeys)
-                                            flatDict[kv.Key] = kv.Value;
-                                        _syncedIntoStitchwork = true;
-                                    }
-                                }
-                                catch (System.Exception __apiEx_83) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "L3196", __apiEx_83); }
-                            }
-                        }
-                    }
-                }
 
                 // Avoid calling FindObjectsOfType<InventoryToolCrestList>() every 4s during gameplay; TMP_Text_set_text_Prefix handles all text automatically.
             }
@@ -8703,149 +8660,6 @@ namespace SilksongMobileAPI
         public static void PD_SetString_Prefix(PlayerData __instance, string __0, ref string __1)
         {
             __1 = RunPrepatcherHandlers(_prepatcherSetHandlers, __instance, __0, __1);
-        }
-
-        // Frame index used to debounce duplicate Stitchwork tab activation clicks in the same frame
-        private static int _lastStitchworkTabActivateFrame = -1;
-
-        /// <summary>
-        /// Safely activates a Stitchwork mod tab via reflection while debouncing duplicate
-        /// same-frame invocations and dispatching by <c>tab.Id</c> (CanvasPackManager, SettingsWindow, or DevHub).
-        /// </summary>
-        public static void InvokeStitchworkTabActivateSafe(object tab)
-        {
-            if (tab == null) return;
-            int fc = -1;
-            try { fc = Time.frameCount; } catch (System.Exception __apiEx_148) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "L6180", __apiEx_148); }
-            // Ignore duplicate button/pointer callbacks firing in the same Unity frame
-            if (fc >= 0 && _lastStitchworkTabActivateFrame == fc) return;
-            _lastStitchworkTabActivateFrame = fc;
-            try
-            {
-                var tabType = tab.GetType();
-                int idVal = 0;
-                var idField = tabType.GetField("Id", AllFlags);
-                if (idField != null)
-                {
-                    idVal = Convert.ToInt32(idField.GetValue(tab));
-                }
-                var asm = tabType.Assembly;
-                if (idVal == 0)
-                {
-                    var cpmType = asm.GetType("Stitchwork.GUI.CanvasPackManager", false);
-                    cpmType?.GetMethod("Toggle", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, null);
-                }
-                else if (idVal == 7)
-                {
-                    var swType = asm.GetType("Stitchwork.GUI.SettingsWindow", false);
-                    swType?.GetMethod("Toggle", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.Invoke(null, null);
-                }
-                else
-                {
-                    var dhType = asm.GetType("Stitchwork.GUI.DevHub", false);
-                    var toggleAtMi = dhType?.GetMethod("ToggleAt", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (toggleAtMi != null)
-                    {
-                        var pType = toggleAtMi.GetParameters()[0].ParameterType;
-                        // Convert integer (idVal - 1) to enum if DevHub.ToggleAt expects an enum tab index
-                        object argVal = pType.IsEnum ? Enum.ToObject(pType, idVal - 1) : (object)(idVal - 1);
-                        toggleAtMi.Invoke(null, new object[] { argVal });
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                SilksongMobileAPIPlugin.LogModException("Stitchwork", "InvokeStitchworkTabActivateSafe", ex);
-            }
-        }
-
-        /// <summary>
-        /// Attaches a raycast-enabled <see cref="UnityEngine.UI.Image"/> and <see cref="UnityEngine.UI.Button"/>
-        /// to a Stitchwork tab's <c>Box</c> object so tabs respond to touch input on mobile.
-        /// </summary>
-        public static object AttachStitchworkTabButton(object tab)
-        {
-            if (tab == null) return null;
-            try
-            {
-                var tabType = tab.GetType();
-                var boxGo = tabType.GetField("Box", AllFlags)?.GetValue(tab) as GameObject;
-                if (boxGo != null)
-                {
-                    // Nearly invisible image provides a Graphic hit target for Unity's GraphicRaycaster
-                    var img = boxGo.GetComponent<UnityEngine.UI.Image>() ?? boxGo.AddComponent<UnityEngine.UI.Image>();
-                    img.color = new Color(0f, 0f, 0f, 0.005f);
-                    img.raycastTarget = true;
-                    var btn = boxGo.GetComponent<UnityEngine.UI.Button>() ?? boxGo.AddComponent<UnityEngine.UI.Button>();
-                    btn.targetGraphic = img;
-                    // Disable controller/keyboard navigation focus rings on mobile touch buttons
-                    var nav = btn.navigation;
-                    nav.mode = UnityEngine.UI.Navigation.Mode.None;
-                    btn.navigation = nav;
-                    btn.onClick.RemoveAllListeners();
-                    btn.onClick.AddListener(() => InvokeStitchworkTabActivateSafe(tab));
-                }
-                var iconImg = tabType.GetField("Icon", AllFlags)?.GetValue(tab) as UnityEngine.UI.Image;
-                if (iconImg != null && iconImg.sprite != null)
-                {
-                    iconImg.enabled = true;
-                    if (iconImg.color.a < 0.1f)
-                        iconImg.color = new Color(0.95f, 0.92f, 0.88f, 0.9f);
-                }
-            }
-            catch (System.Exception __apiEx_149) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "L6249", __apiEx_149); }
-            return tab;
-        }
-
-        /// <summary>
-        /// Adds a touch-clickable <see cref="UnityEngine.UI.Button"/> to a Stitchwork kit UI component,
-        /// invoking its <c>_confirm</c> callback (if present) or <c>Click</c> delegate when tapped.
-        /// </summary>
-        public static void AttachStitchworkKitButton(object compObj)
-        {
-            if (!(compObj is Component comp) || comp == null) return;
-            try
-            {
-                var go = comp.gameObject;
-                if (go == null) return;
-                var img = go.GetComponent<UnityEngine.UI.Image>();
-                if (img == null)
-                {
-                    img = go.AddComponent<UnityEngine.UI.Image>();
-                    img.color = new Color(0f, 0f, 0f, 0.005f);
-                }
-                img.raycastTarget = true;
-                var btn = go.GetComponent<UnityEngine.UI.Button>() ?? go.AddComponent<UnityEngine.UI.Button>();
-                btn.targetGraphic = img;
-                var nav = btn.navigation;
-                nav.mode = UnityEngine.UI.Navigation.Mode.None;
-                btn.navigation = nav;
-                var cType = comp.GetType();
-                var clickField = cType.GetField("Click", AllFlags);
-                var confirmField = cType.GetField("_confirm", AllFlags);
-                btn.onClick.RemoveAllListeners();
-                btn.onClick.AddListener(() =>
-                {
-                    try
-                    {
-                        // Prefer confirmation handler when present (e.g., destructive or confirmable kit actions)
-                        if (confirmField != null && confirmField.GetValue(comp) is Action confAct)
-                        {
-                            confAct();
-                            return;
-                        }
-                        if (clickField != null && clickField.GetValue(comp) is Action clickAct)
-                        {
-                            clickAct();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        SilksongMobileAPIPlugin.LogModException("Stitchwork", "KitButton.Click", ex);
-                    }
-                });
-            }
-            catch (System.Exception __apiEx_150) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "L6296", __apiEx_150); }
         }
     }
 }

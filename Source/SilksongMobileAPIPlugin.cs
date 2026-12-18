@@ -2429,7 +2429,7 @@ namespace SilksongMobileAPI
             iImg.color = PondUiTheme.Paper;
             iImg.raycastTarget = false;
 
-            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.63)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
+            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.64)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
             hdrTitle.gameObject.name = "ConsoleHeaderTitle";
 
             CreateUGuiButton(_uGuiModConsolePanelGo.transform, "ThemeToggleBtn", PondUiTheme.IsDarkMode ? "Theme: Dark" : "Theme: Light", new Vector2(455f, 392f), new Vector2(170f, 44f), PondUiTheme.Pill, PondUiTheme.Ink, 16, () =>
@@ -3784,30 +3784,16 @@ namespace SilksongMobileAPI
             }
         }
 
-        /// <summary>Toggles the PatchWork skin menu or falls back to Stitchwork's CanvasPackManager GUI if present.</summary>
+        /// <summary>Toggles the PatchWork skin menu if present.</summary>
         public static bool ToggleStitchworkGui()
         {
             try
             {
-                if (TogglePatchworkSkinMenu(null))
-                    return true;
-                var cpmType = HarmonyBridge.ResolveTypeRobust("Stitchwork.GUI.CanvasPackManager");
-                if (cpmType != null)
-                {
-                    var toggleMi = cpmType.GetMethod("Toggle", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                    if (toggleMi != null)
-                    {
-                        toggleMi.Invoke(null, null);
-                        var edgeType = HarmonyBridge.ResolveTypeRobust("Stitchwork.GUI.EdgeTabShell");
-                        var revealMi = edgeType?.GetMethod("Reveal", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                        try { revealMi?.Invoke(null, null); } catch (System.Exception __apiEx_15) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L1446", __apiEx_15); }
-                        return true;
-                    }
-                }
+                return TogglePatchworkSkinMenu(null);
             }
             catch (Exception ex)
             {
-                LogDiagnosticWarn($"[StitchworkUI] Toggle failed: {ex.Message}");
+                LogDiagnosticWarn($"[SkinUI] Toggle failed: {ex.Message}");
             }
             return false;
         }
@@ -4282,26 +4268,34 @@ namespace SilksongMobileAPI
             catch { }
         }
 
-        /// <summary>Renames incompatible Stitchwork/StitchworkWiki DLLs inside <paramref name="modDir"/> to <c>.dll.disabled</c>.</summary>
+        /// <summary>Detects and disables any Stitchwork mod DLLs or folders inside <paramref name="modDir"/>.</summary>
         private static void DisableBlockedStitchworkDllsInDir(string modDir, string dirName)
         {
             if (string.IsNullOrEmpty(modDir) || !Directory.Exists(modDir)) return;
             try
             {
+                bool isStitchworkFolder = !string.IsNullOrEmpty(dirName) &&
+                    dirName.IndexOf("Stitchwork", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool disabledAny = false;
                 foreach (var dll in Directory.GetFiles(modDir, "*.dll", SearchOption.AllDirectories))
                 {
                     string shortName = Path.GetFileNameWithoutExtension(dll) ?? "";
-                    if (string.Equals(shortName, "Stitchwork", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(shortName, "StitchworkWiki", StringComparison.OrdinalIgnoreCase))
+                    if (isStitchworkFolder || shortName.IndexOf("Stitchwork", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         string disPath = dll + ".disabled";
                         if (File.Exists(disPath)) File.Delete(disPath);
                         File.Move(dll, disPath);
-                        LogDiagnosticInfo($"[StitchworkBlocker] Disabled '{Path.GetFileName(dll)}' in '{dirName}' (Stitchwork/StitchworkWiki runtime is disabled on mobile; Stitchwork skins remain supported via PatchWork).");
+                        disabledAny = true;
+                        LogDiagnosticInfo($"[ModBlocker] Disabled incompatible DLL '{Path.GetFileName(dll)}' in '{dirName}'.");
                     }
                 }
+                if (isStitchworkFolder && disabledAny)
+                {
+                    string markerPath = Path.Combine(modDir, "disabled.txt");
+                    if (!File.Exists(markerPath))
+                        File.WriteAllText(markerPath, "Disabled automatically by IRIS.\n");
+                }
             }
-            // Ignore thread-creation errors on restricted environments
             catch { }
         }
 
@@ -4601,7 +4595,7 @@ namespace SilksongMobileAPI
             {
                 LogDiagnosticWarn($"[Profile] Startup profile init notice: {exProf.Message}");
             }
-            LogDiagnosticInfo($"IRIS v2.9.8.63 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
+            LogDiagnosticInfo($"IRIS v2.9.8.64 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
             AssetHelperBridge.SyncPaleAutomatonParryFreezeSetting();
             if (CfgEnableRemoteUpdateCheck?.Value ?? true)
             {
@@ -5342,7 +5336,7 @@ namespace SilksongMobileAPI
 
                 _panelRect.x = Mathf.Clamp(_panelRect.x, 16f, Mathf.Max(16f, vWidth - _panelRect.width - 16f));
                 _panelRect.y = Mathf.Clamp(_panelRect.y, 16f, Mathf.Max(16f, vHeight - _panelRect.height - 16f));
-                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.63)", _styleWindow);
+                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.64)", _styleWindow);
             }
             catch (System.Exception __apiEx_46) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L2463", __apiEx_46); }
             finally
@@ -6800,7 +6794,7 @@ namespace SilksongMobileAPI
             var topStrip = CreatePanel(rootRect, "TopLetterboxStrip", new Vector2(0f, 504f), new Vector2(1920f, 72f), colStripBg).rectTransform;
             CreatePanel(topStrip, "TopStripBorder", new Vector2(0f, -36f), new Vector2(1920f, 1.5f), colBorder);
 
-            // Left Pond Coral Dot + "IRIS v2.9.8.63"
+            // Left Pond Coral Dot + "IRIS v2.9.8.64"
             var topDot = CreatePanel(topStrip, "TopSquareDot", new Vector2(-896f, 0f), new Vector2(12f, 12f), colCoral);
             if (dotSprite != null) topDot.sprite = dotSprite;
             _topVersionTextComp = CreateLabel(
@@ -6808,7 +6802,7 @@ namespace SilksongMobileAPI
                 "TopVersionLabel",
                 new Vector2(-420f, 0f),
                 new Vector2(920f, 40f),
-                "IRIS v2.9.8.63",
+                "IRIS v2.9.8.64",
                 20,
                 FontStyle.Bold,
                 colPrimary,
@@ -6892,7 +6886,7 @@ namespace SilksongMobileAPI
                 "BottomStepBadgeText",
                 Vector2.zero,
                 new Vector2(176f, 32f),
-                "IRIS v2.9.8.63",
+                "IRIS v2.9.8.64",
                 15,
                 FontStyle.Bold,
                 colPrimary,
@@ -6997,7 +6991,7 @@ namespace SilksongMobileAPI
                 "DisclaimerFooterLeft",
                 new Vector2(-420f, -328f),
                 new Vector2(680f, 36f),
-                "IRIS v2.9.8.63  //  PC MOD COMPATIBILITY LAYER",
+                "IRIS v2.9.8.64  //  PC MOD COMPATIBILITY LAYER",
                 17,
                 FontStyle.Bold,
                 colMuted,
@@ -7207,7 +7201,7 @@ namespace SilksongMobileAPI
                 _showingDisclaimer = false;
                 _watchdogElapsed = 0f;
             }
-            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.63)...");
+            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.64)...");
             TrySetBackgroundLoadingPriority(ThreadPriority.High);
             yield return null;
 

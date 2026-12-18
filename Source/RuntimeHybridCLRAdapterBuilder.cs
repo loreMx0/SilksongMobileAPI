@@ -1043,34 +1043,6 @@ namespace SilksongMobileAPI
                 }
             }
 
-            // Stitchwork: skip save/menu/UI/audio/tk2d hooks that interfere with mobile lifecycle or UI.
-            if (string.Equals(modName, "Stitchwork", StringComparison.OrdinalIgnoreCase))
-            {
-                if (declName == "PlayerData" ||
-                    declName == "GameManager" ||
-                    declName == "AchievementHandler" ||
-                    declName == "MenuStyleUnlock" ||
-                    declName == "UnityEngine.UI.LayoutGroup" ||
-                    declName == "UnityEngine.EventSystems.EventSystem" ||
-                    declName == "UnityEngine.UI.InputField" ||
-                    declName == "InputHandler" ||
-                    declName == "UnityEngine.Cursor" ||
-                    declName == "SceneAdditiveLoadConditional")
-                {
-                    return true;
-                }
-                if (declName == "UnityEngine.AudioSource" &&
-                    (mName == "PlayHelper" || mName == "PlayOneShotHelper" || mName == "PlayDelayed" || mName == "PlayScheduled"))
-                {
-                    return true;
-                }
-                if (declName == "tk2dSpriteAnimator" &&
-                    (mName == "PlayFromFrame" || mName == "PlayFrom"))
-                {
-                    return true;
-                }
-            }
-
             // PharloomsGlory: skip hot audio, range update, map/lighting/color hooks.
             if (string.Equals(modName, "PharloomsGlory", StringComparison.OrdinalIgnoreCase))
             {

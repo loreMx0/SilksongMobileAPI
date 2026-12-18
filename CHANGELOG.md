@@ -1,5 +1,13 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.64] - 2026-12-18
+
+### Changed & Cleaned Up
+- **Removed Dead Stitchwork Support & Strengthened Auto-Disable (`CecilEngine`, `HarmonyBridge`, `RuntimeHybridCLRAdapterBuilder`, `InGameModMenu`, `SilksongMobileAPIPlugin`)**:
+  - Removed all dead Stitchwork runtime IL rewrites, UI touch/tab helpers, dialogue sync, and hook-skip shims.
+  - Updated `InvokeImportSkin()` to import skin archives directly into `PatchWork/Skins/`.
+  - Hardened auto-disable detection so any detected Stitchwork DLL or folder is automatically renamed to `.dll.disabled` and marked with `disabled.txt`.
+
 ## [v2.9.8.63] - 2026-12-18
 
 ### Fixed & Improved
