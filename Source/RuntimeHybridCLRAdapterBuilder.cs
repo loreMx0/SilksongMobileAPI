@@ -2679,7 +2679,7 @@ namespace SilksongMobileAPI
                         // Harmony triple-underscore (___field) read access via cached FieldInfo.
                         if (b.TargetField != null)
                         {
-                            try { arr[i] = b.TargetField.GetValue(b.TargetField.IsStatic ? null : instance); }
+                            try { arr[i] = HarmonyBridge.FieldGetValueSafe(b.TargetField, b.TargetField.IsStatic ? null : instance); }
                             catch { arr[i] = b.DefaultValue; }
                         }
                         else
@@ -2730,7 +2730,7 @@ namespace SilksongMobileAPI
                     case PatchParamKind.FieldAccess:
                         if (b.TargetField != null && !b.TargetField.IsInitOnly && !b.TargetField.IsLiteral)
                         {
-                            try { b.TargetField.SetValue(b.TargetField.IsStatic ? null : instance, invokeArgs[i]); }
+                            try { HarmonyBridge.FieldSetValueSafe(b.TargetField, b.TargetField.IsStatic ? null : instance, invokeArgs[i]); }
                             catch (System.Exception __apiEx_8) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("RuntimeHybridCLRAdapterBuilder", "L1574", __apiEx_8); }
                         }
                         break;

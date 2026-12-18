@@ -110,7 +110,7 @@ namespace SilksongMobileAPI
                 {
                     if (_field != null && (instance != null || _field.IsStatic))
                     {
-                        object val = _field.GetValue(_field.IsStatic ? null : instance);
+                        object val = FieldGetValueSafe(_field, _field.IsStatic ? null : instance);
                         _cached = val is F typed ? typed : default;
             // Stripped in Unity 6000 Android IL2CPP (AppDomain.add_AssemblyLoad / add_ProcessExit)
                     }
@@ -232,7 +232,7 @@ namespace SilksongMobileAPI
                 {
                     if (_field != null && _field.IsStatic)
                     {
-                        object val = _field.GetValue(null);
+                        object val = FieldGetValueSafe(_field, null);
                         _cached = val is F typed ? typed : default;
                     }
                 }
@@ -1121,6 +1121,10 @@ namespace SilksongMobileAPI
                     {
                         _monoFieldGetValueInternal = mfType.GetMethod("GetValueInternal", BindingFlags.Instance | BindingFlags.NonPublic);
                         _monoFieldSetValueInternal = mfType.GetMethod("SetValueInternal", BindingFlags.Static | BindingFlags.NonPublic);
+                    }
+                    if (_monoFieldGetValueInternal == null || _monoFieldSetValueInternal == null)
+                    {
+                        SilksongMobileAPIPlugin.LogDiagnosticWarn($"[FieldGuard] MonoField internals incomplete (mfType={mfType?.FullName ?? "null"}, get={_monoFieldGetValueInternal != null}, set={_monoFieldSetValueInternal != null}, sample={sample?.GetType().FullName ?? "null"}).");
                     }
                 }
                 catch { }

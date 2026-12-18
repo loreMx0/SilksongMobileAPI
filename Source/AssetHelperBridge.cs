@@ -67,6 +67,7 @@ namespace SilksongMobileAPI
             "tk2d/BlendVertexColor",
             "Particles/Standard Unlit",
             "Legacy Shaders/Particles/Additive",
+            "Legacy Shaders/Particles/Additive (Soft)",
             "Legacy Shaders/Particles/Alpha Blended Premultiply",
             "Legacy Shaders/Particles/Multiply",
             "Legacy Shaders/Transparent/VertexLit",

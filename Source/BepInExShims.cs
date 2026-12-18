@@ -2389,7 +2389,7 @@ namespace HarmonyLib
             try
             {
                 if (_member is FieldInfo fi)
-                    return fi.GetValue(fi.IsStatic ? null : _root);
+                    return SilksongMobileAPI.HarmonyBridge.FieldGetValueSafe(fi, fi.IsStatic ? null : _root);
                 if (_member is PropertyInfo pi)
                     return pi.GetValue(pi.GetGetMethod(true)?.IsStatic == true ? null : _root, _params);
                 if (_member is MethodInfo mi)
@@ -2434,7 +2434,7 @@ namespace HarmonyLib
             try
             {
                 if (_member is FieldInfo fi)
-                    fi.SetValue(fi.IsStatic ? null : _root, value);
+                    SilksongMobileAPI.HarmonyBridge.FieldSetValueSafe(fi, fi.IsStatic ? null : _root, value);
                 else if (_member is PropertyInfo pi)
                     pi.SetValue(pi.GetSetMethod(true)?.IsStatic == true ? null : _root, value, _params);
             }
@@ -8081,25 +8081,25 @@ namespace Modding
         /// <summary>Gets or creates a cached instance field getter delegate wrapping <see cref="System.Reflection.FieldInfo.GetValue"/>.</summary>
         private static System.Delegate GetInstanceFieldGetter<TType, TField>(System.Reflection.FieldInfo fi)
         {
-            return FieldGetters.GetOrAdd(fi, f => new System.Func<TType, TField>(obj => (TField)f.GetValue(obj)));
+            return FieldGetters.GetOrAdd(fi, f => new System.Func<TType, TField>(obj => (TField)SilksongMobileAPI.HarmonyBridge.FieldGetValueSafe(f, obj)));
         }
 
         /// <summary>Gets or creates a cached static field getter delegate wrapping <see cref="System.Reflection.FieldInfo.GetValue"/>.</summary>
         private static System.Delegate GetStaticFieldGetter<TField>(System.Reflection.FieldInfo fi)
         {
-            return FieldGetters.GetOrAdd(fi, f => new System.Func<TField>(() => (TField)f.GetValue(null)));
+            return FieldGetters.GetOrAdd(fi, f => new System.Func<TField>(() => (TField)SilksongMobileAPI.HarmonyBridge.FieldGetValueSafe(f, null)));
         }
 
         /// <summary>Gets or creates a cached instance field setter delegate wrapping <see cref="System.Reflection.FieldInfo.SetValue"/>.</summary>
         private static System.Delegate GetInstanceFieldSetter<TType, TField>(System.Reflection.FieldInfo fi)
         {
-            return FieldSetters.GetOrAdd(fi, f => new System.Action<TType, TField>((obj, val) => f.SetValue(obj, val)));
+            return FieldSetters.GetOrAdd(fi, f => new System.Action<TType, TField>((obj, val) => SilksongMobileAPI.HarmonyBridge.FieldSetValueSafe(f, obj, val)));
         }
 
         /// <summary>Gets or creates a cached static field setter delegate wrapping <see cref="System.Reflection.FieldInfo.SetValue"/>.</summary>
         private static System.Delegate GetStaticFieldSetter<TField>(System.Reflection.FieldInfo fi)
         {
-            return FieldSetters.GetOrAdd(fi, f => new System.Action<TField>(val => f.SetValue(null, val)));
+            return FieldSetters.GetOrAdd(fi, f => new System.Action<TField>(val => SilksongMobileAPI.HarmonyBridge.FieldSetValueSafe(f, null, val)));
         }
 
         /// <summary>Reads instance field <paramref name="name"/> typed as <typeparamref name="TField"/> and casts to <typeparamref name="TCast"/>, returning <paramref name="default"/> if not found.</summary>
@@ -8497,7 +8497,7 @@ namespace DanielSteginkUtils.Utilities
             try
             {
                 var f = HarmonyLib.AccessTools.Field(instance.GetType(), fieldName);
-                if (f != null && f.GetValue(instance) is T val) return val;
+                if (f != null && SilksongMobileAPI.HarmonyBridge.FieldGetValueSafe(f, instance) is T val) return val;
             }
             catch { }
             return default;
@@ -8512,7 +8512,7 @@ namespace DanielSteginkUtils.Utilities
                 var t = instance is Type typeObj ? typeObj : instance.GetType();
                 var f = HarmonyLib.AccessTools.Field(t, fieldName);
                 if (f != null)
-                    f.SetValue(instance is Type ? null : (object)instance, value);
+                    SilksongMobileAPI.HarmonyBridge.FieldSetValueSafe(f, instance is Type ? null : (object)instance, value);
             }
             catch { }
         }
@@ -8876,7 +8876,7 @@ namespace BepInExUtils.Extensions
                 var f = HarmonyLib.AccessTools.Field(t, name);
                 if (f != null)
                 {
-                    var val = f.GetValue(obj is Type ? null : obj);
+                    var val = SilksongMobileAPI.HarmonyBridge.FieldGetValueSafe(f, obj is Type ? null : obj);
                     if (val is T typed) return typed;
                 }
                 var p = HarmonyLib.AccessTools.Property(t, name);
@@ -8902,7 +8902,7 @@ namespace BepInExUtils.Extensions
                 var f = HarmonyLib.AccessTools.Field(t, name);
                 if (f != null)
                 {
-                    f.SetValue(obj is Type ? null : obj, value);
+                    SilksongMobileAPI.HarmonyBridge.FieldSetValueSafe(f, obj is Type ? null : obj, value);
                     return;
                 }
                 var p = HarmonyLib.AccessTools.Property(t, name);
