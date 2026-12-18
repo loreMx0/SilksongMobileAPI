@@ -1,5 +1,10 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.68] - 2026-12-18
+
+### Fixed
+- **HK1 / Godhome Cutscene & Scene Shaders (`AssetHelperBridge`)**: Captured Silksong's native Android-compiled `Shader` instances at startup (before `HkCore` loads desktop PC shaders from `hk_shaders_glvk.bundle`) and rebound HK1 scene materials (`Renderer`, `tk2dBaseSprite`, non-default `Graphic`, excluding `TextMeshPro/*`) to native Android shaders once per scene load, fixing opaque black/white cloud cutouts and hidden black cutscene dialogue in `GG_Entrance_Cutscene`.
+
 ## [v2.9.8.67] - 2026-12-18
 
 ### Added

@@ -4,13 +4,13 @@
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "b88c593b064032bfe7dafb40c5aa4bc61a28627b66c13c93d9a85084483160e0",
-  "Version": "2.9.8.67",
+  "Sha256": "5d7f49a41e50623af195668eaf3a7b6a80c59aa25ac895f261ed7cca2bda39b2",
+  "Version": "2.9.8.68",
   "Highlights": [
-    "Fixed Godseeker cutscene dialogue text and lag",
+    "Fixed black boxes and broken cloud/background graphics in Godseeker cutscenes",
+    "Godseeker dialogue text is now clearly visible against the golden background",
     "Update notes now appear one by one while IRIS updates",
     "Fixed Pantheon doors not loading on brand-new Godseeker saves",
-    "Added support for MerchantStacker, Modlist, Hold to Skip, and more PC mods",
-    "Faster and safer mod caching on Android phones"
+    "Added support for MerchantStacker, Modlist, Hold to Skip, and more PC mods"
   ]
 }

@@ -34,6 +34,258 @@ namespace SilksongMobileAPI
         private static Shader _cachedAndroidSpriteDefaultShader;
         private static Shader _cachedAndroidParticleShader;
         public static int RepairedShaderCount;
+        private static readonly Dictionary<string, Shader> _nativeAndroidShadersByName =
+            new Dictionary<string, Shader>(StringComparer.OrdinalIgnoreCase);
+        private static bool _nativeShadersCaptured;
+
+        private static readonly string[] _knownHkBundleShaderNames = new string[]
+        {
+            "Sprites/Default",
+            "Sprites/Diffuse",
+            "Sprites/Approximate Linear Light",
+            "Sprites/Darkness Sprite",
+            "UI/Default",
+            "UI/Blend",
+            "UI/BlendModes/LinearLight",
+            "UI/Blur/UI",
+            "tk2d/BlendVertexColor",
+            "Particles/Standard Unlit",
+            "Legacy Shaders/Particles/Additive",
+            "Mobile/Particles/Additive"
+        };
+
+        /// <summary>
+        /// Captures Silksong's native Android-compiled Shader instances at startup before HkCore loads
+        /// desktop PC shaders from hk_shaders_glvk.bundle, so HK scenes can be rebound to native shaders.
+        /// </summary>
+        public static void CaptureNativeAndroidShaders()
+        {
+            if (_nativeShadersCaptured) return;
+            _nativeShadersCaptured = true;
+            try
+            {
+                var loaded = Resources.FindObjectsOfTypeAll<Shader>();
+                if (loaded != null)
+                {
+                    for (int i = 0; i < loaded.Length; i++)
+                    {
+                        var sh = loaded[i];
+                        if (sh == null || !sh.isSupported || string.IsNullOrEmpty(sh.name)) continue;
+                        if (sh.name == "Hidden/InternalErrorShader") continue;
+                        if (!_nativeAndroidShadersByName.ContainsKey(sh.name))
+                            _nativeAndroidShadersByName[sh.name] = sh;
+                    }
+                }
+                for (int i = 0; i < _knownHkBundleShaderNames.Length; i++)
+                {
+                    string name = _knownHkBundleShaderNames[i];
+                    if (_nativeAndroidShadersByName.ContainsKey(name)) continue;
+                    var sh = Shader.Find(name);
+                    if (sh != null && sh.isSupported && sh.name != "Hidden/InternalErrorShader")
+                        _nativeAndroidShadersByName[name] = sh;
+                }
+                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreShaderGuard] Captured {_nativeAndroidShadersByName.Count} native Android shader(s) before HK bundle load.");
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[HkCoreShaderGuard] CaptureNativeAndroidShaders warning: {ex.Message}");
+            }
+        }
+
+        private static bool IsKnownPcHkShaderName(string shName)
+        {
+            if (string.IsNullOrEmpty(shName)) return false;
+            for (int i = 0; i < _knownHkBundleShaderNames.Length; i++)
+            {
+                if (string.Equals(shName, _knownHkBundleShaderNames[i], StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return shName.IndexOf("Linear Light", StringComparison.OrdinalIgnoreCase) >= 0
+                || shName.IndexOf("LinearLight", StringComparison.OrdinalIgnoreCase) >= 0
+                || shName.IndexOf("Darkness Sprite", StringComparison.OrdinalIgnoreCase) >= 0
+                || shName.StartsWith("tk2d/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static Shader ResolveNativeAndroidReplacement(string shName, out bool matchedExactNative)
+        {
+            matchedExactNative = false;
+            if (!string.IsNullOrEmpty(shName) && _nativeAndroidShadersByName.TryGetValue(shName, out var exact) && exact != null)
+            {
+                matchedExactNative = true;
+                return exact;
+            }
+            if (!string.IsNullOrEmpty(shName))
+            {
+                if (shName.StartsWith("UI/", StringComparison.OrdinalIgnoreCase) &&
+                    _nativeAndroidShadersByName.TryGetValue("UI/Default", out var uiDef) && uiDef != null)
+                    return uiDef;
+
+                if (shName.IndexOf("Particle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    shName.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (shName.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (_nativeAndroidShadersByName.TryGetValue("Mobile/Particles/Additive", out var mobAdd) && mobAdd != null)
+                            return mobAdd;
+                        if (_nativeAndroidShadersByName.TryGetValue("Legacy Shaders/Particles/Additive", out var legAdd) && legAdd != null)
+                            return legAdd;
+                    }
+                    if (_nativeAndroidShadersByName.TryGetValue("Particles/Standard Unlit", out var partSh) && partSh != null)
+                        return partSh;
+                }
+            }
+            if (_nativeAndroidShadersByName.TryGetValue("Sprites/Default", out var sprDef) && sprDef != null)
+                return sprDef;
+            return GetFallbackAndroidShader(shName);
+        }
+
+        /// <summary>
+        /// Rebinds materials in a loaded HK1 scene away from desktop PC shaders (hk_shaders_glvk.bundle)
+        /// to Silksong's native Android-compiled Shader instances once per scene load (zero per-frame cost).
+        /// </summary>
+        public static void RepairHkSceneMaterialsToNativeShaders(Scene scene)
+        {
+            if (!scene.IsValid() || !scene.isLoaded) return;
+            if (!_nativeShadersCaptured) return; // Never capture after HK bundles may have loaded
+            try
+            {
+                var roots = scene.GetRootGameObjects();
+                if (roots == null || roots.Length == 0) return;
+
+                var defaultUiMat = UnityEngine.UI.Graphic.defaultGraphicMaterial;
+                var defaultCanvasMat = Canvas.GetDefaultCanvasMaterial();
+
+                var visitedMatIds = new HashSet<int>();
+                var mats = new List<Material>(64);
+                for (int r = 0; r < roots.Length; r++)
+                {
+                    var root = roots[r];
+                    if (root == null) continue;
+
+                    var renderers = root.GetComponentsInChildren<Renderer>(true);
+                    if (renderers != null)
+                    {
+                        for (int i = 0; i < renderers.Length; i++)
+                        {
+                            var ren = renderers[i];
+                            if (ren == null) continue;
+                            var sm = ren.sharedMaterials;
+                            if (sm == null) continue;
+                            for (int m = 0; m < sm.Length; m++)
+                            {
+                                var mat = sm[m];
+                                if (mat != null && visitedMatIds.Add(mat.GetInstanceID()))
+                                    mats.Add(mat);
+                            }
+                        }
+                    }
+
+                    var sprites = root.GetComponentsInChildren<tk2dBaseSprite>(true);
+                    if (sprites != null)
+                    {
+                        for (int i = 0; i < sprites.Length; i++)
+                        {
+                            var spr = sprites[i];
+                            if (spr == null) continue;
+                            var col = spr.Collection;
+                            if (col == null) continue;
+                            if (col.materials != null)
+                            {
+                                for (int m = 0; m < col.materials.Length; m++)
+                                {
+                                    var mat = col.materials[m];
+                                    if (mat != null && visitedMatIds.Add(mat.GetInstanceID()))
+                                        mats.Add(mat);
+                                }
+                            }
+                            if (col.materialInsts != null)
+                            {
+                                for (int m = 0; m < col.materialInsts.Length; m++)
+                                {
+                                    var mat = col.materialInsts[m];
+                                    if (mat != null && visitedMatIds.Add(mat.GetInstanceID()))
+                                        mats.Add(mat);
+                                }
+                            }
+                        }
+                    }
+
+                    var graphics = root.GetComponentsInChildren<UnityEngine.UI.Graphic>(true);
+                    if (graphics != null)
+                    {
+                        for (int i = 0; i < graphics.Length; i++)
+                        {
+                            var g = graphics[i];
+                            if (g == null) continue;
+                            var mat = g.material;
+                            if (mat != null && mat != defaultUiMat && mat != defaultCanvasMat &&
+                                visitedMatIds.Add(mat.GetInstanceID()))
+                                mats.Add(mat);
+                        }
+                    }
+                }
+
+                int repaired = 0;
+                int matchedNative = 0;
+                int usedFallback = 0;
+                for (int i = 0; i < mats.Count; i++)
+                {
+                    var mat = mats[i];
+                    if (mat == null || mat == defaultUiMat || mat == defaultCanvasMat) continue;
+
+                    var sh = mat.shader;
+                    string shName = sh != null ? (sh.name ?? string.Empty).Trim() : string.Empty;
+
+                    // Never touch TextMeshPro SDF font materials
+                    if (shName.StartsWith("TextMeshPro/", StringComparison.OrdinalIgnoreCase)) continue;
+
+                    bool unsupported = sh == null || !sh.isSupported || shName == "Hidden/InternalErrorShader";
+                    bool hasNativeTwin = !string.IsNullOrEmpty(shName)
+                        && _nativeAndroidShadersByName.TryGetValue(shName, out var exactNative)
+                        && exactNative != null
+                        && (sh == null || sh.GetInstanceID() != exactNative.GetInstanceID());
+                    bool pcHkShader = !unsupported && !hasNativeTwin && IsKnownPcHkShaderName(shName);
+
+                    if (!unsupported && !hasNativeTwin && !pcHkShader) continue;
+
+                    var target = ResolveNativeAndroidReplacement(shName, out bool isExact);
+                    if (target == null || (sh != null && sh.GetInstanceID() == target.GetInstanceID())) continue;
+
+                    int prevQueue = mat.renderQueue;
+                    bool hadCustomQueue = sh != null && !unsupported && prevQueue != sh.renderQueue;
+                    Texture mainTex = mat.HasProperty("_MainTex") ? mat.mainTexture : null;
+                    Color col = mat.HasProperty("_Color") ? mat.color : Color.white;
+
+                    mat.shader = target;
+                    if (hadCustomQueue) mat.renderQueue = prevQueue;
+                    if (mainTex != null && mat.HasProperty("_MainTex")) mat.mainTexture = mainTex;
+                    if (mat.HasProperty("_Color")) mat.color = col;
+
+                    if (!isExact && string.Equals(target.name, "Particles/Standard Unlit", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool isAdd = shName.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (mat.HasProperty("_Mode")) mat.SetFloat("_Mode", isAdd ? 4f : 2f);
+                        if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                        if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)(isAdd ? UnityEngine.Rendering.BlendMode.One : UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha));
+                        if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
+                        if (!hadCustomQueue) mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+                    }
+
+                    repaired++;
+                    RepairedShaderCount++;
+                    if (isExact) matchedNative++; else usedFallback++;
+                }
+
+                if (repaired > 0)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreShaderGuard] Scene '{scene.name}': rebound {repaired} material(s) to native Android shaders (exact={matchedNative}, fallback={usedFallback}).");
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[HkCoreShaderGuard] RepairHkSceneMaterialsToNativeShaders('{scene.name}') warning: {ex.Message}");
+            }
+        }
         public static int MaxModTextureDimension = 2048;
         public static int DownscaledTextureCount;
 
@@ -15501,6 +15753,7 @@ namespace SilksongMobileAPI
             {
                 SilksongMobileAPIPlugin.LogDiagnosticWarn($"[HkCoreWaterGuard] Hook install warning: {ex.Message}");
             }
+            CaptureNativeAndroidShaders();
             SceneManager.sceneLoaded += (Scene loaded, LoadSceneMode mode) =>
             {
                 try
@@ -15513,6 +15766,7 @@ namespace SilksongMobileAPI
                         HkCoreSyncOverlayToPlayerData();
                         EnsureHornetRoarObjectVariableSafe();
                         DisableCrashingHkEnviroRegionFsms(loaded);
+                        RepairHkSceneMaterialsToNativeShaders(loaded);
                         DownscaleOversizedHkSceneTextures(loaded);
                         int audioToken = ++_hkAudioRestoreToken;
                         if (SilksongMobileAPIPlugin.Instance != null)
