@@ -125,9 +125,10 @@ namespace SilksongMobileAPI.CecilCore
             return false;
         }
 
-        // Auto-derived per-build cache folder name using CecilEngine's ModuleVersionId so cache version drift cannot occur.
-        private static readonly string CacheFolderName =
-            ".cecil_cache_" + typeof(CecilEngine).Module.ModuleVersionId.ToString("N").Substring(0, 8);
+        // Explicit per-build cache folder tag (HybridCLR Assembly.Load(byte[]) returns Guid.Empty for ModuleVersionId,
+        // which previously froze the folder at .cecil_cache_00000000 and served stale pre-rewrite mod DLLs across updates).
+        private const string CacheVersionTag = "v29871";
+        private static readonly string CacheFolderName = ".cecil_cache_" + CacheVersionTag;
 
         /// <summary>
         /// Computes a full-byte 64-bit FNV-1a digest over <paramref name="data"/> (folding in exact byte length)
@@ -3959,7 +3960,8 @@ namespace SilksongMobileAPI.CecilCore
                         // Shim System.Type.IsAssignableFrom(Type) to prevent IL2CPP native SIGSEGV in Class::IsAssignableFrom / Class::Init(NULL)
                         if (declFull == "System.Type" && mName == "IsAssignableFrom" && mr.Parameters.Count == 1 &&
                             mr.Parameters[0].ParameterType.FullName == "System.Type" &&
-                            _harmonyBridgeType != null && (ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt))
+                            _harmonyBridgeType != null &&
+                            (ins.OpCode == OpCodes.Call || (ins.OpCode == OpCodes.Callvirt && ins.Previous?.OpCode != OpCodes.Constrained)))
                         {
                             var m = _harmonyBridgeType.GetMethod("TypeIsAssignableFromSafe", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }

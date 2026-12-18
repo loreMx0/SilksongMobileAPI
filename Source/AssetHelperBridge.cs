@@ -309,6 +309,27 @@ namespace SilksongMobileAPI
                         ? " | " + string.Join("; ", sampleDetails)
                         : string.Empty;
                     SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] Scene '{scene.name}': rebound {repaired} material(s) to native Android shaders (exact={matchedNative}, fallback={usedFallback}, captured={_nativeAndroidShadersByName.Count}){detailSuffix}");
+                    if (string.Equals(scene.name, "GG_Entrance_Cutscene", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var cam = Camera.main;
+                        string camInfo = cam != null ? $"cam={cam.name} clear={cam.clearFlags} bg={cam.backgroundColor}" : "cam=null";
+                        var srDiag = new List<string>(8);
+                        for (int r = 0; r < roots.Length && srDiag.Count < 8; r++)
+                        {
+                            if (roots[r] == null) continue;
+                            var srs = roots[r].GetComponentsInChildren<SpriteRenderer>(true);
+                            for (int s = 0; s < srs.Length && srDiag.Count < 8; s++)
+                            {
+                                var sr = srs[s];
+                                if (sr == null) continue;
+                                var sm = sr.sharedMaterial;
+                                var tex = sr.sprite != null ? sr.sprite.texture : null;
+                                string kw = sm != null && sm.shaderKeywords != null && sm.shaderKeywords.Length > 0 ? string.Join(",", sm.shaderKeywords) : "-";
+                                srDiag.Add($"{sr.name}[a={sr.gameObject.activeInHierarchy},c={sr.color},ord={sr.sortingOrder},sh={(sm?.shader?.name ?? "null")},fmt={(tex != null ? tex.format.ToString() : "null")},kw={kw}]");
+                            }
+                        }
+                        SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] GG_Entrance_Cutscene diag: {camInfo} | {string.Join("; ", srDiag)}");
+                    }
                     SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
                 }
             }

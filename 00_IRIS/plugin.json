@@ -1,11 +1,11 @@
 {
-  "Name": "IRIS v2.9.8.70",
+  "Name": "IRIS v2.9.8.71",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "4e14d59389a524534a3d2fd1e0bacabf423dc53af66b05d178d6e8a94d900be2",
-  "Version": "2.9.8.70",
+  "Sha256": "aa220df553d16a9a3e21e5b7bbc7b75df95a1c02979140d737d33854ad5ee9a2",
+  "Version": "2.9.8.71",
   "Highlights": [
     "Added IL2CPP-safe Type.IsAssignableFrom guard to prevent post-cutscene SIGSEGV crashes",
     "Auto-flushed shader repair diagnostics for HK1 scenes",
