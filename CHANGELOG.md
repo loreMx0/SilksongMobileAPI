@@ -1,5 +1,10 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.78] - 2026-12-18
+
+### Fixed
+- **Mods Not Loading / Missing Godseeker Mode Button (`RuntimeHybridCLRAdapterBuilder`, `HarmonyBridge`)**: Fixed `MissingMethodException` thrown on every `IsValidRuntimeTypeForAssignable` / `SafeIsAssignableFrom` call in `v2.9.8.77` (caused by IL2CPP-stripped `Marshal.ReadByte`/`ReadIntPtr`/`ReadInt32` and unspecialized value-type `ConcurrentDictionary<IntPtr, bool>` / `ConcurrentDictionary<IntPtr, byte>`), which blocked `BaseUnityPlugin` discovery and prevented `HkCore` / `HkBossLoader` from instantiating. Replaced with direct `unsafe` pointer reads (IL `ldind`) and AOT-verified `Dictionary<Type, object>` / `HashSet<string>` caches.
+
 ## [v2.9.8.77] - 2026-12-18
 
 ### Fixed

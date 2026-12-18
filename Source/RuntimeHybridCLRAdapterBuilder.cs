@@ -8,11 +8,9 @@
 // (PrecompiledHookPool / CecilRuntimeRewriter) and bridged managed hooks.
 // ============================================================================
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using HarmonyLib;
 using UnityEngine;
 
@@ -2338,7 +2336,8 @@ namespace SilksongMobileAPI
         private static readonly HashSet<string> _loggedInvalidAssignableTypes = new HashSet<string>(StringComparer.Ordinal);
         private static int _invalidAssignableFlushCount;
 
-        private static readonly ConcurrentDictionary<IntPtr, bool> _verifiedSafeTypeHandles = new ConcurrentDictionary<IntPtr, bool>();
+        private static readonly Dictionary<Type, object> _verifiedSafeTypes = new Dictionary<Type, object>(256);
+        private static readonly object _verifiedSafeTypesLock = new object();
 
         private static bool IsValidNativePointer(IntPtr ptr, ulong alignMask = 7UL)
         {
@@ -2357,15 +2356,17 @@ namespace SilksongMobileAPI
         /// <c>Type.ContainsGenericParameters</c>, which call <c>Class::FromIl2CppType(type, true)</c>
         /// and immediately dereference <c>Class::IsGeneric(NULL)</c> (<c>SIGSEGV</c>) when HybridCLR
         /// produces an open generic instantiation, generic-parameter array, pointer, or null type handle.
+        /// Uses direct unsafe pointer reads (IL ldind) instead of Marshal.Read* which IL2CPP strips.
         /// </summary>
-        private static bool IsSafeIl2CppTypePointer(IntPtr typePtr, out string reason, int depth = 0)
+        private static unsafe bool IsSafeIl2CppTypePointer(IntPtr typePtr, out string reason, int depth = 0)
         {
             reason = null;
             if (!IsValidNativePointer(typePtr)) { reason = "InvalidTypeHandle"; return false; }
             if (depth > 4) { reason = "Il2CppDepthExceeded"; return false; }
 
-            byte typeEnum = Marshal.ReadByte(typePtr, 10);
-            byte flags = Marshal.ReadByte(typePtr, 11);
+            byte* p = (byte*)unchecked((ulong)typePtr.ToInt64());
+            byte typeEnum = p[10];
+            byte flags = p[11];
             if ((flags & 0x20) != 0) { reason = "Il2CppByRef"; return false; }
 
             switch (typeEnum)
@@ -2393,7 +2394,7 @@ namespace SilksongMobileAPI
                 case 0x11: // VALUETYPE
                 case 0x12: // CLASS
                 {
-                    IntPtr data = Marshal.ReadIntPtr(typePtr, 0);
+                    IntPtr data = *(IntPtr*)p;
                     // Il2CppMetadataTypeHandle points into global-metadata.dat (4-byte aligned struct of int32/uint16 fields).
                     if (!IsValidNativePointer(data, 3UL)) { reason = "InvalidTypeData"; return false; }
                     return true;
@@ -2401,7 +2402,7 @@ namespace SilksongMobileAPI
 
                 case 0x1d: // SZARRAY: data is const Il2CppType* element type
                 {
-                    IntPtr elemType = Marshal.ReadIntPtr(typePtr, 0);
+                    IntPtr elemType = *(IntPtr*)p;
                     if (!IsSafeIl2CppTypePointer(elemType, out string elemReason, depth + 1))
                     {
                         reason = "SzArr:" + (elemReason ?? "invalid");
@@ -2412,9 +2413,9 @@ namespace SilksongMobileAPI
 
                 case 0x14: // ARRAY: data is Il2CppArrayType* { const Il2CppType* etype; ... }
                 {
-                    IntPtr arrType = Marshal.ReadIntPtr(typePtr, 0);
+                    IntPtr arrType = *(IntPtr*)p;
                     if (!IsValidNativePointer(arrType)) { reason = "NullArrayType"; return false; }
-                    IntPtr etype = Marshal.ReadIntPtr(arrType, 0);
+                    IntPtr etype = *(IntPtr*)unchecked((ulong)arrType.ToInt64());
                     if (!IsSafeIl2CppTypePointer(etype, out string elemReason, depth + 1))
                     {
                         reason = "Arr:" + (elemReason ?? "invalid");
@@ -2425,26 +2426,29 @@ namespace SilksongMobileAPI
 
                 case 0x15: // GENERICINST: data is Il2CppGenericClass*
                 {
-                    IntPtr gclass = Marshal.ReadIntPtr(typePtr, 0);
+                    IntPtr gclass = *(IntPtr*)p;
                     if (!IsValidNativePointer(gclass)) { reason = "NullGenericClass"; return false; }
+                    byte* gcPtr = (byte*)unchecked((ulong)gclass.ToInt64());
                     // Offset 0x18 = cached_class: if already materialized, GenericClass::GetClass returns it immediately.
-                    IntPtr cachedClass = Marshal.ReadIntPtr(gclass, 0x18);
+                    IntPtr cachedClass = *(IntPtr*)(gcPtr + 0x18);
                     if (IsValidNativePointer(cachedClass)) return true;
 
                     // Otherwise validate gclass->type (+0x00) and gclass->context.class_inst (+0x08).
-                    IntPtr defType = Marshal.ReadIntPtr(gclass, 0x00);
+                    IntPtr defType = *(IntPtr*)gcPtr;
                     if (!IsValidNativePointer(defType)) { reason = "NullGenericDefType"; return false; }
-                    IntPtr classInst = Marshal.ReadIntPtr(gclass, 0x08);
+                    IntPtr classInst = *(IntPtr*)(gcPtr + 0x08);
                     if (!IsValidNativePointer(classInst)) { reason = "NullGenericClassInst"; return false; }
 
-                    int argc = Marshal.ReadInt32(classInst, 0x00);
+                    byte* ciPtr = (byte*)unchecked((ulong)classInst.ToInt64());
+                    int argc = *(int*)ciPtr;
                     if (argc <= 0 || argc > 32) { reason = "InvalidGenericArgc"; return false; }
-                    IntPtr argv = Marshal.ReadIntPtr(classInst, 0x08);
+                    IntPtr argv = *(IntPtr*)(ciPtr + 0x08);
                     if (!IsValidNativePointer(argv)) { reason = "NullGenericArgv"; return false; }
 
+                    IntPtr* argvPtr = (IntPtr*)unchecked((ulong)argv.ToInt64());
                     for (int i = 0; i < argc; i++)
                     {
-                        IntPtr argType = Marshal.ReadIntPtr(argv, i * 8);
+                        IntPtr argType = argvPtr[i];
                         if (!IsSafeIl2CppTypePointer(argType, out string argReason, depth + 1))
                         {
                             reason = "GenArg:" + (argReason ?? "invalid");
@@ -2470,10 +2474,13 @@ namespace SilksongMobileAPI
                 var u = t.UnderlyingSystemType;
                 if (u == null) { reason = "UnderlyingSystemType==null"; return false; }
                 if (!ReferenceEquals(u.GetType(), _runtimeTypeType)) { reason = "NonRuntimeType"; return false; }
+                lock (_verifiedSafeTypesLock)
+                {
+                    if (_verifiedSafeTypes.ContainsKey(u))
+                        return true;
+                }
                 IntPtr typePtr = u.TypeHandle.Value;
                 if (typePtr == IntPtr.Zero) { reason = "TypeHandle==Zero"; return false; }
-                if (_verifiedSafeTypeHandles.TryGetValue(typePtr, out bool cachedOk) && cachedOk)
-                    return true;
                 // CRITICAL: Validate Il2CppType* pointer & layout FIRST before calling any native icall
                 // (IsGenericParameter / IsByRef / IsPointer / IsGenericTypeDefinition / ContainsGenericParameters).
                 if (IntPtr.Size == 8 && !IsSafeIl2CppTypePointer(typePtr, out reason, depth))
@@ -2490,13 +2497,16 @@ namespace SilksongMobileAPI
                     }
                 }
                 if (u.IsGenericTypeDefinition || u.ContainsGenericParameters) { reason = "GenericParam"; return false; }
-                if (_verifiedSafeTypeHandles.Count < 4096)
-                    _verifiedSafeTypeHandles.TryAdd(typePtr, true);
+                lock (_verifiedSafeTypesLock)
+                {
+                    if (_verifiedSafeTypes.Count < 4096)
+                        _verifiedSafeTypes[u] = null;
+                }
                 return true;
             }
             catch (Exception ex)
             {
-                reason = ex.GetType().Name;
+                reason = ex.GetType().Name + ": " + ex.Message;
                 return false;
             }
         }

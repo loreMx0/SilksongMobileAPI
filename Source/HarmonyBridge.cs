@@ -1179,29 +1179,47 @@ namespace SilksongMobileAPI
             }
         }
 
-        private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, byte> _loggedUnsafeFieldDeclTypes
-            = new System.Collections.Concurrent.ConcurrentDictionary<IntPtr, byte>();
+        private static readonly HashSet<string> _loggedUnsafeFieldDeclTypes = new HashSet<string>(StringComparer.Ordinal);
         private static int _unsafeFieldDeclFlushCount;
 
         private static void EnsureSafeFieldDeclaringType(FieldInfo field, string site)
         {
             Type declType = field.DeclaringType;
             if (declType == null) return;
-            // IsSafeRuntimeType checks Il2CppType* layout, caches verified-safe handles in a bounded dictionary,
+            // IsSafeRuntimeType checks Il2CppType* layout, caches verified-safe types in a bounded dictionary,
             // and guarantees !IsGenericTypeDefinition && !ContainsGenericParameters.
             if (RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(declType, out string declReason))
                 return;
 
-            IntPtr handle = IntPtr.Zero;
-            try { handle = declType.TypeHandle.Value; } catch { }
-            bool shouldLog = handle != IntPtr.Zero
-                ? (_loggedUnsafeFieldDeclTypes.Count < 32 && _loggedUnsafeFieldDeclTypes.TryAdd(handle, 1))
-                : (_unsafeFieldDeclFlushCount < 4);
+            bool shouldLog = false;
+            bool shouldFlush = false;
+            string declKey = "unknown";
+            bool underCap;
+            lock (_loggedUnsafeFieldDeclTypes) { underCap = _loggedUnsafeFieldDeclTypes.Count < 32; }
+            if (underCap)
+            {
+                if (declReason != "InvalidTypeHandle" && declReason != "InvalidTypeData")
+                {
+                    try { declKey = declType.FullName ?? declType.Name ?? "unknown"; } catch { }
+                }
+                lock (_loggedUnsafeFieldDeclTypes)
+                {
+                    if (_loggedUnsafeFieldDeclTypes.Count < 32 && _loggedUnsafeFieldDeclTypes.Add(declKey))
+                    {
+                        shouldLog = true;
+                        if (_unsafeFieldDeclFlushCount < 4)
+                        {
+                            _unsafeFieldDeclFlushCount++;
+                            shouldFlush = true;
+                        }
+                    }
+                }
+            }
             if (shouldLog)
             {
                 SilksongMobileAPIPlugin.LogDiagnosticWarn(
-                    $"[TypeGuard] Blocked {site} on field '{field.Name}' (decl='{declType.FullName ?? declType.Name}', reason={declReason ?? "unsafe"}).");
-                if (System.Threading.Interlocked.Increment(ref _unsafeFieldDeclFlushCount) <= 4)
+                    $"[TypeGuard] Blocked {site} on field '{field.Name}' (decl='{declKey}', reason={declReason ?? "unsafe"}).");
+                if (shouldFlush)
                     SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
             }
             throw new InvalidOperationException("Late bound operations cannot be performed on fields with types for which Type.ContainsGenericParameters is true.");
