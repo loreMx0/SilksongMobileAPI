@@ -1102,6 +1102,141 @@ namespace SilksongMobileAPI
             return RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(baseType, self, "Cecil.IsSubclassOf");
         }
 
+        private static readonly object _monoFieldInitLock = new object();
+        private static MethodInfo _monoFieldGetValueInternal;
+        private static MethodInfo _monoFieldSetValueInternal;
+        private static volatile bool _monoFieldInternalsResolved;
+
+        private static void EnsureMonoFieldInternals(FieldInfo sample)
+        {
+            if (_monoFieldInternalsResolved) return;
+            lock (_monoFieldInitLock)
+            {
+                if (_monoFieldInternalsResolved) return;
+                try
+                {
+                    Type mfType = Type.GetType("System.Reflection.MonoField, mscorlib", false)
+                        ?? (sample != null && sample.GetType().Name == "MonoField" ? sample.GetType() : null);
+                    if (mfType != null)
+                    {
+                        _monoFieldGetValueInternal = mfType.GetMethod("GetValueInternal", BindingFlags.Instance | BindingFlags.NonPublic);
+                        _monoFieldSetValueInternal = mfType.GetMethod("SetValueInternal", BindingFlags.Static | BindingFlags.NonPublic);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    _monoFieldInternalsResolved = true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// IL2CPP/HybridCLR-safe shim for <c>FieldInfo.GetValue(object)</c> rewritten from PC mods.
+        /// Bypasses AOT <c>MonoField.GetValue</c>'s native <c>DeclaringType.IsAssignableFrom(obj.GetType())</c> call
+        /// which crashes in <c>il2cpp::vm::Class::IsAssignableFrom -&gt; Class::Init(NULL)</c> on HybridCLR/generic types.
+        /// </summary>
+        public static object FieldGetValueSafe(FieldInfo field, object obj)
+        {
+            if (field == null) throw new NullReferenceException();
+            if (!field.IsStatic)
+            {
+                if (obj == null)
+                    throw new TargetException("Non-static field requires a target");
+                if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, obj.GetType(), "Cecil.FieldGetValue"))
+                    throw new ArgumentException($"Field {field.Name} defined on type {field.DeclaringType} is not a field on the target object which is of type {obj.GetType()}.", nameof(obj));
+            }
+            if (field.IsLiteral)
+            {
+                object raw = field.GetRawConstantValue();
+                Type ft = field.FieldType;
+                if (raw != null && ft != null && ft.IsEnum)
+                    return Enum.ToObject(ft, raw);
+                return raw;
+            }
+            if (field.DeclaringType != null && field.DeclaringType.ContainsGenericParameters)
+                throw new InvalidOperationException("Late bound operations cannot be performed on fields with types for which Type.ContainsGenericParameters is true.");
+
+            EnsureMonoFieldInternals(field);
+            if (_monoFieldGetValueInternal != null && field.GetType() == _monoFieldGetValueInternal.DeclaringType)
+            {
+                try
+                {
+                    return _monoFieldGetValueInternal.Invoke(field, new object[] { field.IsStatic ? null : obj });
+                }
+                catch (TargetInvocationException tie) when (tie.InnerException != null)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(tie.InnerException).Throw();
+                    throw;
+                }
+            }
+            return field.GetValue(obj);
+        }
+
+        /// <summary>
+        /// IL2CPP/HybridCLR-safe shim for <c>FieldInfo.SetValue(object, object)</c> rewritten from PC mods.
+        /// Bypasses AOT <c>MonoField.SetValue</c>'s native <c>DeclaringType.IsAssignableFrom(obj.GetType())</c> call.
+        /// </summary>
+        public static void FieldSetValueSafe(FieldInfo field, object obj, object value)
+        {
+            if (field == null) throw new NullReferenceException();
+            if (!field.IsStatic)
+            {
+                if (obj == null)
+                    throw new TargetException("Non-static field requires a target");
+                if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, obj.GetType(), "Cecil.FieldSetValue"))
+                    throw new ArgumentException($"Field {field.Name} defined on type {field.DeclaringType} is not a field on the target object which is of type {obj.GetType()}.", nameof(obj));
+            }
+            if (field.IsLiteral)
+                throw new FieldAccessException("Cannot set a constant field");
+            if (field.DeclaringType != null && field.DeclaringType.ContainsGenericParameters)
+                throw new InvalidOperationException("Late bound operations cannot be performed on fields with types for which Type.ContainsGenericParameters is true.");
+
+            EnsureMonoFieldInternals(field);
+            if (_monoFieldSetValueInternal != null && field.GetType() == _monoFieldSetValueInternal.DeclaringType)
+            {
+                Type ft = field.FieldType;
+                object converted = value;
+                if (ft != null)
+                {
+                    Type underlying = Nullable.GetUnderlyingType(ft);
+                    if (converted == null)
+                    {
+                        if (ft.IsValueType && underlying == null)
+                            converted = Activator.CreateInstance(ft);
+                    }
+                    else
+                    {
+                        Type targetType = underlying ?? ft;
+                        if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(targetType, converted.GetType(), "Cecil.FieldSetValueVal"))
+                        {
+                            try
+                            {
+                                converted = Type.DefaultBinder.ChangeType(converted, targetType, System.Globalization.CultureInfo.CurrentCulture);
+                            }
+                            catch
+                            {
+                                converted = null;
+                            }
+                            if (converted == null || !RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(targetType, converted.GetType(), "Cecil.FieldSetValueVal"))
+                                throw new ArgumentException($"Object of type '{value.GetType()}' cannot be converted to type '{ft}'.", nameof(value));
+                        }
+                    }
+                }
+                try
+                {
+                    _monoFieldSetValueInternal.Invoke(null, new object[] { field, field.IsStatic ? null : obj, converted });
+                    return;
+                }
+                catch (TargetInvocationException tie) when (tie.InnerException != null)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(tie.InnerException).Throw();
+                    throw;
+                }
+            }
+            field.SetValue(obj, value);
+        }
+
         /// <summary>Shim for <c>InControl</c> keyboard provider getter; returns <c>null</c> on mobile.</summary>
         public static object InControl_GetKeyboardProviderSafe() => null;
         /// <summary>Shim for <c>InControl</c> mouse provider getter; returns <c>null</c> on mobile.</summary>
@@ -5315,7 +5450,7 @@ namespace SilksongMobileAPI
                 {
                     PlayMakerHybridCLRBridge.SanitizeSendRandomEventV4IfNeeded(sre4);
                 }
-                var val = fi.GetValue(obj);
+                var val = FieldGetValueSafe(fi, obj);
                 if (val == null && fi.FieldType == typeof(int[]))
                 {
                     return Array.Empty<int>();
@@ -5337,7 +5472,7 @@ namespace SilksongMobileAPI
             if (fi == null) return;
             try
             {
-                fi.SetValue(obj, val);
+                FieldSetValueSafe(fi, obj, val);
                 if (obj is HutongGames.PlayMaker.Actions.SendRandomEventV4 sre4)
                 {
                     PlayMakerHybridCLRBridge.SanitizeSendRandomEventV4IfNeeded(sre4);

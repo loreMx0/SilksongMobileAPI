@@ -1,5 +1,11 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.74] - 2026-12-18
+
+### Fixed
+- **Post-Cutscene `GG_Atrium` Native `SIGSEGV` in `MonoField.GetValue` (`HarmonyBridge`, `CecilEngine`)**: Traced `#02 pc 0x061a914c` (`token=0x06002ccd`) in `libil2cpp.so` to AOT `System.Reflection.MonoField.GetValue(object)` calling `DeclaringType.IsAssignableFrom(obj.GetType())` -> `il2cpp::vm::Class::IsAssignableFrom(x19, NULL)` -> `Class::Init(NULL)`. Added `HarmonyBridge.FieldGetValueSafe` / `FieldSetValueSafe` (pure managed `SafeIsAssignableFrom` validation + direct `MonoField.GetValueInternal` / `SetValueInternal` dispatch), rewrote `FieldInfo.GetValue(object)` and `FieldInfo.SetValue(object, object)` in `CecilCore` (`CacheVersionTag = v29874`), and routed `GetFieldValueBestEffort` / `SetFieldValueBestEffort` through the safe shims.
+- **`GG_Entrance_Cutscene` Diagnostic Probe (`AssetHelperBridge`)**: Extended the one-shot `GG_Entrance_Cutscene` diagnostic coroutine (`+1s` inactive/active renderers with texture format + `+10s`/`+15s` active renderers & `Blanker White` state) to capture exact live cutscene renderer/texture/blanker state.
+
 ## [v2.9.8.68] - 2026-12-18
 
 ### Fixed

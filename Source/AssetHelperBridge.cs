@@ -325,41 +325,49 @@ namespace SilksongMobileAPI
 
         private static IEnumerator CoDiagnoseGgEntranceCutsceneActive(Scene scene)
         {
-            yield return new WaitForSecondsRealtime(8.0f);
+            yield return new WaitForSecondsRealtime(1.0f);
+            LogGgCutsceneSnapshot(scene, "+1s", includeInactive: true);
+            yield return new WaitForSecondsRealtime(9.0f);
+            LogGgCutsceneSnapshot(scene, "+10s", includeInactive: false);
+            yield return new WaitForSecondsRealtime(5.0f);
+            LogGgCutsceneSnapshot(scene, "+15s", includeInactive: false);
+        }
+
+        private static void LogGgCutsceneSnapshot(Scene scene, string tag, bool includeInactive)
+        {
             try
             {
-                if (!scene.IsValid() || !scene.isLoaded) yield break;
-                var cams = Camera.allCameras;
-                var camList = new List<string>(4);
-                if (cams != null)
+                if (!scene.IsValid() || !scene.isLoaded) return;
+                var blankerGo = GameObject.Find("_GameCameras/HudCamera/In-game/Blanker White");
+                string blankerStr = "null";
+                if (blankerGo != null)
                 {
-                    for (int i = 0; i < cams.Length && camList.Count < 4; i++)
-                    {
-                        var c = cams[i];
-                        if (c == null) continue;
-                        camList.Add($"{c.name}[d={c.depth},clr={c.clearFlags},bg={c.backgroundColor},mask=0x{c.cullingMask:X}]");
-                    }
+                    var bsr = blankerGo.GetComponent<SpriteRenderer>();
+                    var bmat = bsr != null ? bsr.sharedMaterial : null;
+                    blankerStr = $"act={blankerGo.activeInHierarchy},en={(bsr != null && bsr.enabled)},c={(bsr != null ? bsr.color.ToString() : "-")},sc={blankerGo.transform.localScale},lay={(bsr != null ? bsr.sortingLayerName : "-")}/{(bsr != null ? bsr.sortingOrder : 0)},sh={(bmat != null && bmat.shader != null ? bmat.shader.name : "null")}";
                 }
-                var activeRens = new List<string>(12);
+                var rensOut = new List<string>(12);
                 var roots = scene.GetRootGameObjects();
                 if (roots != null)
                 {
-                    for (int r = 0; r < roots.Length && activeRens.Count < 12; r++)
+                    for (int r = 0; r < roots.Length && rensOut.Count < 12; r++)
                     {
                         if (roots[r] == null) continue;
-                        var rens = roots[r].GetComponentsInChildren<Renderer>(false);
-                        for (int i = 0; i < rens.Length && activeRens.Count < 12; i++)
+                        var rens = roots[r].GetComponentsInChildren<Renderer>(includeInactive);
+                        for (int i = 0; i < rens.Length && rensOut.Count < 12; i++)
                         {
                             var ren = rens[i];
-                            if (ren == null || !ren.enabled) continue;
+                            if (ren == null || (!includeInactive && !ren.enabled)) continue;
                             var sm = ren.sharedMaterial;
                             var sh = sm != null ? sm.shader : null;
-                            string colStr = ren is SpriteRenderer sr ? sr.color.ToString() : (sm != null && sm.HasProperty("_Color") ? sm.color.ToString() : "-");
-                            activeRens.Add($"{ren.name}({ren.GetType().Name})[z={ren.transform.position.z:F2},lay={ren.sortingLayerName},ord={ren.sortingOrder},c={colStr},sh={(sh?.name ?? "null")},q={(sm != null ? sm.renderQueue : -1)}]");
+                            var sr = ren as SpriteRenderer;
+                            string colStr = sr != null ? sr.color.ToString() : (sm != null && sm.HasProperty("_Color") ? sm.color.ToString() : "-");
+                            string texFmt = sr != null && sr.sprite != null && sr.sprite.texture != null ? sr.sprite.texture.format.ToString() : "-";
+                            rensOut.Add($"{ren.name}[act={ren.gameObject.activeInHierarchy},en={ren.enabled},z={ren.transform.position.z:F2},lay={ren.sortingLayerName}/{ren.sortingOrder},c={colStr},fmt={texFmt},mat={(sm?.name ?? "null")},sh={(sh?.name ?? "null")}]");
                         }
                     }
                 }
-                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] GG_Entrance_Cutscene +8s diag: cams=[{string.Join("; ", camList)}] | active=[{string.Join("; ", activeRens)}]");
+                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] GG_Entrance_Cutscene {tag} diag: blanker=[{blankerStr}] | rens({rensOut.Count})=[{string.Join("; ", rensOut)}]");
                 SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
             }
             catch { }
