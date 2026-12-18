@@ -127,7 +127,7 @@ namespace SilksongMobileAPI.CecilCore
 
         // Explicit per-build cache folder tag (HybridCLR Assembly.Load(byte[]) returns Guid.Empty for ModuleVersionId,
         // which previously froze the folder at .cecil_cache_00000000 and served stale pre-rewrite mod DLLs across updates).
-        private const string CacheVersionTag = "v29871";
+        private const string CacheVersionTag = "v29873";
         private static readonly string CacheFolderName = ".cecil_cache_" + CacheVersionTag;
 
         /// <summary>
@@ -3964,6 +3964,23 @@ namespace SilksongMobileAPI.CecilCore
                             (ins.OpCode == OpCodes.Call || (ins.OpCode == OpCodes.Callvirt && ins.Previous?.OpCode != OpCodes.Constrained)))
                         {
                             var m = _harmonyBridgeType.GetMethod("TypeIsAssignableFromSafe", BindingFlags.Static | BindingFlags.Public);
+                            if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
+                        }
+                        // Shim System.Type.IsInstanceOfType(object) and System.Type.IsSubclassOf(Type) (same IL2CPP Class::IsAssignableFrom / Class::Init(NULL) SIGSEGV)
+                        if (declFull == "System.Type" && mName == "IsInstanceOfType" && mr.Parameters.Count == 1 &&
+                            mr.Parameters[0].ParameterType.FullName == "System.Object" &&
+                            _harmonyBridgeType != null &&
+                            (ins.OpCode == OpCodes.Call || (ins.OpCode == OpCodes.Callvirt && ins.Previous?.OpCode != OpCodes.Constrained)))
+                        {
+                            var m = _harmonyBridgeType.GetMethod("TypeIsInstanceOfTypeSafe", BindingFlags.Static | BindingFlags.Public);
+                            if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
+                        }
+                        if (declFull == "System.Type" && mName == "IsSubclassOf" && mr.Parameters.Count == 1 &&
+                            mr.Parameters[0].ParameterType.FullName == "System.Type" &&
+                            _harmonyBridgeType != null &&
+                            (ins.OpCode == OpCodes.Call || (ins.OpCode == OpCodes.Callvirt && ins.Previous?.OpCode != OpCodes.Constrained)))
+                        {
+                            var m = _harmonyBridgeType.GetMethod("TypeIsSubclassOfSafe", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                         }
                         // Shim Collider2D.CreateMesh(3) and ColorUtility.ToHtmlStringRGB/RGBA

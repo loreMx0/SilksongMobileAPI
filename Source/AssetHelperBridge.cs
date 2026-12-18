@@ -325,7 +325,7 @@ namespace SilksongMobileAPI
 
         private static IEnumerator CoDiagnoseGgEntranceCutsceneActive(Scene scene)
         {
-            yield return new WaitForSecondsRealtime(3.0f);
+            yield return new WaitForSecondsRealtime(8.0f);
             try
             {
                 if (!scene.IsValid() || !scene.isLoaded) yield break;
@@ -359,7 +359,7 @@ namespace SilksongMobileAPI
                         }
                     }
                 }
-                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] GG_Entrance_Cutscene +3s diag: cams=[{string.Join("; ", camList)}] | active=[{string.Join("; ", activeRens)}]");
+                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] GG_Entrance_Cutscene +8s diag: cams=[{string.Join("; ", camList)}] | active=[{string.Join("; ", activeRens)}]");
                 SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
             }
             catch { }
@@ -11373,7 +11373,7 @@ namespace SilksongMobileAPI
                             }
                             catch (System.Exception __apiEx_syncFbNonGo) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("AssetHelperBridge", "TryResolveFallbackSynchronouslyNonGo", __apiEx_syncFbNonGo); }
                         }
-                        if (resolvedNonGo != null && maAssetType.IsInstanceOfType(resolvedNonGo))
+                        if (resolvedNonGo != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(maAssetType, resolvedNonGo.GetType(), "AssetHelper.IsInstanceOfType"))
                         {
                             fallbackResField?.SetValue(managedAsset, resolvedNonGo);
                             hasFallbackField?.SetValue(managedAsset, true);

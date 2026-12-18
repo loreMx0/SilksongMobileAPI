@@ -1087,6 +1087,21 @@ namespace SilksongMobileAPI
             return RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(target, candidate, "Cecil.IsAssignableFrom");
         }
 
+        /// <summary>IL2CPP/HybridCLR-safe shim for <c>System.Type.IsInstanceOfType(object)</c> rewritten from PC mods.</summary>
+        public static bool TypeIsInstanceOfTypeSafe(Type target, object obj)
+        {
+            if (target == null || obj == null) return false;
+            return RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(target, obj.GetType(), "Cecil.IsInstanceOfType");
+        }
+
+        /// <summary>IL2CPP/HybridCLR-safe shim for <c>System.Type.IsSubclassOf(Type)</c> rewritten from PC mods.</summary>
+        public static bool TypeIsSubclassOfSafe(Type self, Type baseType)
+        {
+            if (self == null || baseType == null || ReferenceEquals(self, baseType) || self == baseType || self.IsInterface || baseType.IsInterface || baseType.IsSealed)
+                return false;
+            return RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(baseType, self, "Cecil.IsSubclassOf");
+        }
+
         /// <summary>Shim for <c>InControl</c> keyboard provider getter; returns <c>null</c> on mobile.</summary>
         public static object InControl_GetKeyboardProviderSafe() => null;
         /// <summary>Shim for <c>InControl</c> mouse provider getter; returns <c>null</c> on mobile.</summary>
