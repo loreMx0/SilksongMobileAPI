@@ -420,7 +420,7 @@ namespace SilksongMobileAPI
         /// </summary>
         private static Delegate BuildOrigTrackerDelegate(Type origDelegateType)
         {
-            if (origDelegateType == null || !typeof(Delegate).IsAssignableFrom(origDelegateType)) return null;
+            if (origDelegateType == null || !SafeIsAssignableFrom(typeof(Delegate), origDelegateType, "Adapter.OrigDelegate")) return null;
             try
             {
                 var invokeMi = origDelegateType.GetMethod("Invoke");
@@ -1134,7 +1134,7 @@ namespace SilksongMobileAPI
         private static int ClassifyPlayMakerTargetKind(Type declType, string methodName)
         {
             if (declType == null) return 0;
-            if (declType == typeof(PlayMakerFSM) || typeof(PlayMakerFSM).IsAssignableFrom(declType))
+            if (declType == typeof(PlayMakerFSM) || SafeIsAssignableFrom(typeof(PlayMakerFSM), declType, "Adapter.FsmDecl"))
             {
                 if (methodName == "Awake" || methodName == "OnEnable" || methodName == "Start")
                     return 2;
@@ -1563,7 +1563,7 @@ namespace SilksongMobileAPI
                         }
                         else if (chain.ReturnType != typeof(void) &&
                                  cleanType != null &&
-                                 (cleanType.IsAssignableFrom(chain.ReturnType) ||
+                                 (SafeIsAssignableFrom(cleanType, chain.ReturnType, "Adapter.BindResult") ||
                                   (patchMethod.ReturnType != typeof(void) && cleanType == patchMethod.ReturnType)))
                         {
                             b.Kind = PatchParamKind.Result;
@@ -1580,7 +1580,7 @@ namespace SilksongMobileAPI
                 {
                     if (b.Kind == PatchParamKind.Instance)
                     {
-                        if (chain.DeclaringType == null || !cleanType.IsAssignableFrom(chain.DeclaringType))
+                        if (chain.DeclaringType == null || !SafeIsAssignableFrom(cleanType, chain.DeclaringType, "Adapter.BindInstance"))
                         {
                             b.NeedsRuntimeTypeCheck = true;
                             needsAnyTypeCheck = true;
@@ -1588,7 +1588,7 @@ namespace SilksongMobileAPI
                     }
                     else if (b.Kind == PatchParamKind.Result)
                     {
-                        if (chain.ReturnType == null || !cleanType.IsAssignableFrom(chain.ReturnType))
+                        if (chain.ReturnType == null || !SafeIsAssignableFrom(cleanType, chain.ReturnType, "Adapter.BindResultCheck"))
                         {
                             b.NeedsRuntimeTypeCheck = true;
                             needsAnyTypeCheck = true;
@@ -1598,7 +1598,7 @@ namespace SilksongMobileAPI
                     {
                         var tpType = chain.TargetParams[b.TargetArgIndex].ParameterType;
                         if (tpType.IsByRef) tpType = tpType.GetElementType();
-                        if (tpType == null || !cleanType.IsAssignableFrom(tpType))
+                        if (tpType == null || !SafeIsAssignableFrom(cleanType, tpType, "Adapter.BindArg"))
                         {
                             b.NeedsRuntimeTypeCheck = true;
                             needsAnyTypeCheck = true;
@@ -1635,7 +1635,7 @@ namespace SilksongMobileAPI
                 Priority = priority,
                 Bindings = bindings,
                 ReturnsBool = patchMethod.ReturnType == typeof(bool),
-                ReturnsException = typeof(Exception).IsAssignableFrom(patchMethod.ReturnType),
+                ReturnsException = SafeIsAssignableFrom(typeof(Exception), patchMethod.ReturnType, "Adapter.ReturnsException"),
                 IsWeaverCostPatch = isWeaverCost,
                 IsWeaverPerFrameCrestPatch = (patchMethod.DeclaringType != null &&
                                               (patchMethod.DeclaringType.FullName == "WeaverCrestMod.HeroControllerLinkTimeInputPatch" ||
@@ -2150,7 +2150,7 @@ namespace SilksongMobileAPI
                     }
 
                     // Propagate compatible postfix return values; wrap IEnumerator passthroughs in SafeCoroutineEnumerator.
-                    if (p.Method.ReturnType != typeof(void) && chain.ReturnType != typeof(void) && chain.ReturnType.IsAssignableFrom(p.Method.ReturnType))
+                    if (p.Method.ReturnType != typeof(void) && chain.ReturnType != typeof(void) && SafeIsAssignableFrom(chain.ReturnType, p.Method.ReturnType, "Adapter.PostfixReturn"))
                     {
                         if (ret is System.Collections.IEnumerator retEnum && chain.ReturnType == typeof(System.Collections.IEnumerator))
                         {
@@ -2407,25 +2407,75 @@ namespace SilksongMobileAPI
 
             try
             {
-                // Managed fast-path: value types, primitives, enums, interfaces, and arrays can never be
-                // assigned to a non-root reference class (e.g. NamedVariable, Component, FsmStateAction).
-                if (target.IsClass && !target.IsArray &&
-                    target != typeof(object) && target != typeof(ValueType) &&
-                    target != typeof(Enum) && target != typeof(Array) &&
-                    target != typeof(Delegate) && target != typeof(MulticastDelegate))
-                {
-                    if (candidate.IsPrimitive || candidate.IsEnum || candidate.IsValueType ||
-                        candidate.IsInterface || candidate.IsArray)
-                    {
-                        return false;
-                    }
-                }
-                return target.IsAssignableFrom(candidate);
+                return ManagedIsAssignableFrom(target, candidate, 0);
             }
             catch
             {
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Pure managed implementation of <see cref="Type.IsAssignableFrom(Type)"/> that never invokes the native
+        /// IL2CPP <c>type_is_assignable_from</c> icall (which SIGSEGVs in <c>Class::Init(NULL)</c> when HybridCLR
+        /// produces a RuntimeType whose <c>Il2CppClass</c> resolves to null).
+        /// </summary>
+        private static bool ManagedIsAssignableFrom(Type target, Type candidate, int depth)
+        {
+            if (target == null || candidate == null || depth > 8) return false;
+            if (ReferenceEquals(target, candidate) || target == candidate) return true;
+            if (target.IsByRef || candidate.IsByRef || target.IsPointer || candidate.IsPointer) return false;
+            if (target == typeof(object)) return candidate != typeof(void);
+
+            if (target.IsValueType)
+            {
+                var underlying = Nullable.GetUnderlyingType(target);
+                return underlying != null && underlying == candidate;
+            }
+
+            if (target == typeof(ValueType))
+                return (candidate.IsValueType && candidate != typeof(void)) || candidate == typeof(Enum);
+            if (target == typeof(Enum)) return candidate.IsEnum;
+            if (target == typeof(Array)) return candidate.IsArray;
+
+            if (target.IsInterface)
+            {
+                var ifaces = candidate.GetInterfaces();
+                if (ifaces != null)
+                {
+                    for (int i = 0; i < ifaces.Length; i++)
+                    {
+                        if (ifaces[i] == target) return true;
+                    }
+                }
+                return false;
+            }
+
+            if (target.IsArray)
+            {
+                if (!candidate.IsArray || candidate.GetArrayRank() != target.GetArrayRank()) return false;
+                var te = target.GetElementType();
+                var ce = candidate.GetElementType();
+                if (te == null || ce == null) return false;
+                if (te == ce) return true;
+                if (te.IsValueType || ce.IsValueType) return false;
+                return ManagedIsAssignableFrom(te, ce, depth + 1);
+            }
+
+            // Class inheritance walk (never touches native Class::IsAssignableFrom)
+            if (candidate.IsInterface || candidate.IsArray || candidate.IsPrimitive ||
+                candidate.IsEnum || candidate.IsValueType)
+            {
+                return false;
+            }
+
+            Type cur = candidate;
+            for (int hops = 0; cur != null && hops < 32; hops++)
+            {
+                if (ReferenceEquals(cur, target) || cur == target) return true;
+                cur = cur.BaseType;
+            }
+            return false;
         }
 
         // Hook profiler toggle, synchronization lock, per-mod/per-method counters, and dynamically paused mod owner set.

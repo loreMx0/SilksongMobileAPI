@@ -309,26 +309,10 @@ namespace SilksongMobileAPI
                         ? " | " + string.Join("; ", sampleDetails)
                         : string.Empty;
                     SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] Scene '{scene.name}': rebound {repaired} material(s) to native Android shaders (exact={matchedNative}, fallback={usedFallback}, captured={_nativeAndroidShadersByName.Count}){detailSuffix}");
-                    if (string.Equals(scene.name, "GG_Entrance_Cutscene", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(scene.name, "GG_Entrance_Cutscene", StringComparison.OrdinalIgnoreCase) &&
+                        SilksongMobileAPIPlugin.Instance != null)
                     {
-                        var cam = Camera.main;
-                        string camInfo = cam != null ? $"cam={cam.name} clear={cam.clearFlags} bg={cam.backgroundColor}" : "cam=null";
-                        var srDiag = new List<string>(8);
-                        for (int r = 0; r < roots.Length && srDiag.Count < 8; r++)
-                        {
-                            if (roots[r] == null) continue;
-                            var srs = roots[r].GetComponentsInChildren<SpriteRenderer>(true);
-                            for (int s = 0; s < srs.Length && srDiag.Count < 8; s++)
-                            {
-                                var sr = srs[s];
-                                if (sr == null) continue;
-                                var sm = sr.sharedMaterial;
-                                var tex = sr.sprite != null ? sr.sprite.texture : null;
-                                string kw = sm != null && sm.shaderKeywords != null && sm.shaderKeywords.Length > 0 ? string.Join(",", sm.shaderKeywords) : "-";
-                                srDiag.Add($"{sr.name}[a={sr.gameObject.activeInHierarchy},c={sr.color},ord={sr.sortingOrder},sh={(sm?.shader?.name ?? "null")},fmt={(tex != null ? tex.format.ToString() : "null")},kw={kw}]");
-                            }
-                        }
-                        SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] GG_Entrance_Cutscene diag: {camInfo} | {string.Join("; ", srDiag)}");
+                        SilksongMobileAPIPlugin.Instance.StartCoroutine(CoDiagnoseGgEntranceCutsceneActive(scene));
                     }
                     SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
                 }
@@ -337,6 +321,48 @@ namespace SilksongMobileAPI
             {
                 SilksongMobileAPIPlugin.LogDiagnosticWarn($"[HkCoreShaderGuard] RepairHkSceneMaterialsToNativeShaders('{scene.name}') warning: {ex.Message}");
             }
+        }
+
+        private static IEnumerator CoDiagnoseGgEntranceCutsceneActive(Scene scene)
+        {
+            yield return new WaitForSecondsRealtime(3.0f);
+            try
+            {
+                if (!scene.IsValid() || !scene.isLoaded) yield break;
+                var cams = Camera.allCameras;
+                var camList = new List<string>(4);
+                if (cams != null)
+                {
+                    for (int i = 0; i < cams.Length && camList.Count < 4; i++)
+                    {
+                        var c = cams[i];
+                        if (c == null) continue;
+                        camList.Add($"{c.name}[d={c.depth},clr={c.clearFlags},bg={c.backgroundColor},mask=0x{c.cullingMask:X}]");
+                    }
+                }
+                var activeRens = new List<string>(12);
+                var roots = scene.GetRootGameObjects();
+                if (roots != null)
+                {
+                    for (int r = 0; r < roots.Length && activeRens.Count < 12; r++)
+                    {
+                        if (roots[r] == null) continue;
+                        var rens = roots[r].GetComponentsInChildren<Renderer>(false);
+                        for (int i = 0; i < rens.Length && activeRens.Count < 12; i++)
+                        {
+                            var ren = rens[i];
+                            if (ren == null || !ren.enabled) continue;
+                            var sm = ren.sharedMaterial;
+                            var sh = sm != null ? sm.shader : null;
+                            string colStr = ren is SpriteRenderer sr ? sr.color.ToString() : (sm != null && sm.HasProperty("_Color") ? sm.color.ToString() : "-");
+                            activeRens.Add($"{ren.name}({ren.GetType().Name})[z={ren.transform.position.z:F2},lay={ren.sortingLayerName},ord={ren.sortingOrder},c={colStr},sh={(sh?.name ?? "null")},q={(sm != null ? sm.renderQueue : -1)}]");
+                        }
+                    }
+                }
+                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] GG_Entrance_Cutscene +3s diag: cams=[{string.Join("; ", camList)}] | active=[{string.Join("; ", activeRens)}]");
+                SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
+            }
+            catch { }
         }
         public static int MaxModTextureDimension = 2048;
         public static int DownscaledTextureCount;
@@ -493,7 +519,7 @@ namespace SilksongMobileAPI
                     {
                         if (!_allCurrentSceneFields.Contains(f)) _allCurrentSceneFields.Add(f);
                     }
-                    else if (typeof(IDictionary).IsAssignableFrom(f.FieldType))
+                    else if (RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(typeof(IDictionary), f.FieldType, "AssetHelper.DictField"))
                     {
                         if (fn.IndexOf("ExtractedTemplates", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
@@ -1627,7 +1653,7 @@ namespace SilksongMobileAPI
             if (string.IsNullOrEmpty(wantName)) return null;
             if (wantKind == null) wantKind = typeof(UnityEngine.Object);
 
-            if (_addressableAssetCache.TryGetValue(wantName, out var cachedObj) && cachedObj != null && wantKind.IsAssignableFrom(cachedObj.GetType()))
+            if (_addressableAssetCache.TryGetValue(wantName, out var cachedObj) && cachedObj != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(wantKind, cachedObj.GetType(), "AssetHelper.AddrCache1"))
                 return cachedObj;
 
             string cleanName = Path.GetFileNameWithoutExtension(wantName.Replace('\\', '/'));
@@ -3125,7 +3151,7 @@ namespace SilksongMobileAPI
                 if (string.IsNullOrEmpty(wantName)) return null;
 
                 // 0. Check preloaded caches in O(1) first
-                if (_addressableAssetCache.TryGetValue(wantName, out var cachedAsset) && cachedAsset != null && wantKind.IsAssignableFrom(cachedAsset.GetType()))
+                if (_addressableAssetCache.TryGetValue(wantName, out var cachedAsset) && cachedAsset != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(wantKind, cachedAsset.GetType(), "AssetHelper.AddrCache2"))
                 {
                     triedField?.SetValue(wantObj, true);
                     return cachedAsset;
@@ -4404,7 +4430,7 @@ namespace SilksongMobileAPI
                                 var loc = locs[i];
                                 if (loc == null) continue;
                                 if (loc.ResourceType == typeof(IAssetBundleResource) ||
-                                    (loc.ResourceType != null && typeof(IAssetBundleResource).IsAssignableFrom(loc.ResourceType)))
+                                    (loc.ResourceType != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(typeof(IAssetBundleResource), loc.ResourceType, "AssetHelper.BundleLoc")))
                                 {
                                     if (!bundleLocations.Contains(loc))
                                         bundleLocations.Add(loc);
@@ -4416,7 +4442,7 @@ namespace SilksongMobileAPI
                                         var dep = loc.Dependencies[d];
                                         if (dep != null &&
                                             (dep.ResourceType == typeof(IAssetBundleResource) ||
-                                             (dep.ResourceType != null && typeof(IAssetBundleResource).IsAssignableFrom(dep.ResourceType))) &&
+                                             (dep.ResourceType != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(typeof(IAssetBundleResource), dep.ResourceType, "AssetHelper.BundleDep"))) &&
                                             !bundleLocations.Contains(dep))
                                         {
                                             bundleLocations.Add(dep);
@@ -6304,7 +6330,7 @@ namespace SilksongMobileAPI
                 {
                     wcComponent = forMethod.Invoke(null, new object[] { hero });
                 }
-                else if (typeof(Component).IsAssignableFrom(_weaverCombatTypeCache))
+                else if (RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(typeof(Component), _weaverCombatTypeCache, "AssetHelper.WeaverCombat"))
                 {
                     wcComponent = hero.GetComponent(_weaverCombatTypeCache);
                 }
@@ -14517,7 +14543,7 @@ namespace SilksongMobileAPI
                     // 1. Scan all instance fields assignable to ISceneProvider (handles <SceneProvider>k__BackingField or any field name)
                     foreach (var fi in implType.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
                     {
-                        if (!typeof(ISceneProvider).IsAssignableFrom(fi.FieldType)) continue;
+                        if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(typeof(ISceneProvider), fi.FieldType, "AssetHelper.SceneProvider")) continue;
                         var curVal = fi.GetValue(addrImpl) as ISceneProvider;
                         if (curVal is HkCoreAddressablesSceneProvider)
                         {

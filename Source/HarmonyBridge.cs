@@ -570,7 +570,7 @@ namespace SilksongMobileAPI
                 {
                     for (int i = 0; i < all.Length; i++)
                     {
-                        if (all[i] != null && attributeType.IsAssignableFrom(all[i].GetType()) && all[i] is Attribute a)
+                        if (all[i] != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(attributeType, all[i].GetType(), "HarmonyBridge.CustomAttr") && all[i] is Attribute a)
                             return a;
                     }
                 }
@@ -601,7 +601,7 @@ namespace SilksongMobileAPI
                 if (all != null)
                 {
                     for (int i = 0; i < all.Length; i++)
-                        if (all[i] != null && attributeType.IsAssignableFrom(all[i].GetType()) && all[i] is Attribute a)
+                        if (all[i] != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(attributeType, all[i].GetType(), "HarmonyBridge.CustomAttrs") && all[i] is Attribute a)
                             list.Add(a);
                 }
             }
@@ -7549,7 +7549,7 @@ namespace SilksongMobileAPI
                     if (ps.Length >= 3)
                     {
                         var valParamType = ps[ps.Length - 1].ParameterType;
-                        if (valParamType.IsAssignableFrom(typeof(T)) || valParamType == typeof(object))
+                        if (RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(valParamType, typeof(T), "HarmonyBridge.InvokePdHook") || valParamType == typeof(object))
                         {
                             var res = d.DynamicInvoke(pd, fieldName, val);
                             if (res is T typedRes)
@@ -8637,13 +8637,13 @@ namespace SilksongMobileAPI
                 foreach (var t in asm.GetTypes())
                 {
                     if (t == null || t.IsAbstract || t.IsInterface) continue;
-                    if (clientAddonBase != null && clientAddonBase.IsAssignableFrom(t) && regClientMi != null)
+                    if (clientAddonBase != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(clientAddonBase, t, "HarmonyBridge.SSMPClient") && regClientMi != null)
                     {
                         var inst = Activator.CreateInstance(t);
                         regClientMi.Invoke(null, new object[] { inst });
                         SilksongMobileAPIPlugin.LogDiagnosticInfo($"[SSMPBridge] Auto-registered ClientAddon '{t.FullName}' from {asm.GetName().Name}.");
                     }
-                    else if (serverAddonBase != null && serverAddonBase.IsAssignableFrom(t) && regServerMi != null)
+                    else if (serverAddonBase != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(serverAddonBase, t, "HarmonyBridge.SSMPServer") && regServerMi != null)
                     {
                         var inst = Activator.CreateInstance(t);
                         regServerMi.Invoke(null, new object[] { inst });
