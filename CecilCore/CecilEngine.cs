@@ -127,7 +127,7 @@ namespace SilksongMobileAPI.CecilCore
 
         // Explicit per-build cache folder tag (HybridCLR Assembly.Load(byte[]) returns Guid.Empty for ModuleVersionId,
         // which previously froze the folder at .cecil_cache_00000000 and served stale pre-rewrite mod DLLs across updates).
-        private const string CacheVersionTag = "v29874";
+        private const string CacheVersionTag = "v29888";
         private static readonly string CacheFolderName = ".cecil_cache_" + CacheVersionTag;
 
         /// <summary>

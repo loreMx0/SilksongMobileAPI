@@ -1,5 +1,10 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.88] - 2026-12-19
+
+### Fixed
+- **Cecil Cache Invalidation (`CecilCore/CecilEngine.cs`, `Source/EmbeddedPayloads.cs`)**: Bumped `CacheVersionTag` from `"v29874"` to `"v29888"` so previously cached rewritten mod binaries (such as `Vespa.dll` in `.cecil_cache_v29874`) are automatically re-rewritten on boot with the `v2.9.8.87` `System.Threading.Tasks.Parallel::For` / `Invoke` Cecil redirect.
+
 ## [v2.9.8.87] - 2026-12-19
 
 ### Fixed
