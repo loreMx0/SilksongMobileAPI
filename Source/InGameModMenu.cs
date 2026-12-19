@@ -244,6 +244,16 @@ namespace SilksongMobileAPI
             Instance = this;
         }
 
+        private void OnDisable()
+        {
+            IsFetchingStore = false;
+        }
+
+        private void OnDestroy()
+        {
+            IsFetchingStore = false;
+        }
+
         /// <summary>
         /// Enumerates plugin folders under <c>BepInEx/plugins</c>, detects active/disabled DLLs and
         /// <c>manifest.json</c> metadata, preserves two-tap delete confirmations, and sorts alphabetically.
@@ -501,51 +511,66 @@ namespace SilksongMobileAPI
         public IEnumerator FetchThunderstoreCatalogRoutine()
         {
             IsFetchingStore = true;
-            string cachePath = Path.Combine(Application.persistentDataPath, "thunderstore_silksong_catalog.json");
-            string endpoint = "https://thunderstore.io/c/hollow-knight-silksong/api/v1/package/";
-
-            // 1. Try load from local persistent cache first if available
-            if (File.Exists(cachePath) && OnlineCatalog.Count <= 10)
+            bool liveSuccess = false;
+            try
             {
-                try
-                {
-                    string cachedJson = File.ReadAllText(cachePath);
-                    ParseThunderstoreCatalogJson(cachedJson);
-                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[ModManager] Loaded {OnlineCatalog.Count} mods from local Thunderstore cache.");
-                }
-                catch (System.Exception __apiEx_5) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L389", __apiEx_5); }
-            }
+                string cachePath = Path.Combine(Application.persistentDataPath, "thunderstore_silksong_catalog.json");
+                string endpoint = "https://thunderstore.io/c/hollow-knight-silksong/api/v1/package/";
 
-            // 2. Query Thunderstore API for full live package list
-            using (UnityWebRequest req = UnityWebRequest.Get(endpoint))
-            {
-                req.timeout = 20;
-                var op = req.SendWebRequest();
-                while (!op.isDone) yield return null;
-
-                if (req.result == UnityWebRequest.Result.Success)
+                // 1. Try load from local persistent cache first if available
+                if (File.Exists(cachePath) && OnlineCatalog.Count <= 10)
                 {
-                    string rawJson = req.downloadHandler.text;
-                    if (!string.IsNullOrEmpty(rawJson) && rawJson.Length > 100)
+                    try
                     {
-                        try
-                        {
-                            File.WriteAllText(cachePath, rawJson);
-                        }
-                        catch (System.Exception __apiEx_6) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L408", __apiEx_6); }
+                        string cachedJson = File.ReadAllText(cachePath);
+                        ParseThunderstoreCatalogJson(cachedJson);
+                        UpdateInstalledFlags();
+                        SilksongMobileAPIPlugin.LogDiagnosticInfo($"[ModManager] Loaded {OnlineCatalog.Count} mods from local Thunderstore cache.");
+                        if (OnlineCatalog.Count > 10)
+                            NativeModMenu.RefreshInstallModsScreenIfOpen();
+                    }
+                    catch (System.Exception __apiEx_5) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L389", __apiEx_5); }
+                }
 
-                        ParseThunderstoreCatalogJson(rawJson);
-                        SilksongMobileAPIPlugin.LogDiagnosticInfo($"[ModManager] Successfully retrieved {OnlineCatalog.Count} live mods from Thunderstore!");
+                // 2. Query Thunderstore API for full live package list
+                using (UnityWebRequest req = UnityWebRequest.Get(endpoint))
+                {
+                    req.timeout = 30;
+                    var op = req.SendWebRequest();
+                    while (!op.isDone) yield return null;
+
+                    if (req.result == UnityWebRequest.Result.Success)
+                    {
+                        string rawJson = req.downloadHandler.text;
+                        if (!string.IsNullOrEmpty(rawJson) && rawJson.Length > 100)
+                        {
+                            try
+                            {
+                                File.WriteAllText(cachePath, rawJson);
+                            }
+                            catch (System.Exception __apiEx_6) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L408", __apiEx_6); }
+
+                            ParseThunderstoreCatalogJson(rawJson);
+                            if (OnlineCatalog.Count > 10)
+                                liveSuccess = true;
+                            SilksongMobileAPIPlugin.LogDiagnosticInfo($"[ModManager] Successfully retrieved {OnlineCatalog.Count} live mods from Thunderstore!");
+                        }
+                    }
+                    else
+                    {
+                        SilksongMobileAPIPlugin.LogDiagnosticWarn($"[ModManager] Thunderstore online fetch notice: {req.error} (Using local catalog).");
                     }
                 }
-                else
-                {
-                    SilksongMobileAPIPlugin.LogDiagnosticWarn($"[ModManager] Thunderstore online fetch notice: {req.error} (Using local catalog).");
-                }
             }
-
-            IsFetchingStore = false;
-            UpdateInstalledFlags();
+            finally
+            {
+                IsFetchingStore = false;
+                if (!liveSuccess)
+                    _storeCatalogRequested = false;
+                else
+                    UpdateInstalledFlags();
+                NativeModMenu.RefreshInstallModsScreenIfOpen();
+            }
         }
 
         /// <summary>
@@ -2383,6 +2408,14 @@ namespace SilksongMobileAPI
             TransitionTo(_installModsScreen);
         }
 
+        internal static void RefreshInstallModsScreenIfOpen()
+        {
+            if (_installModsScreen != null && CurrentCustomScreen == _installModsScreen && InGameModManager.Instance != null)
+            {
+                BuildInstallModsScreen();
+            }
+        }
+
         /// <summary>
         /// Filters <see cref="InGameModManager.OnlineCatalog"/> by <c>_searchQuery</c> and the active
         /// category filter mode (<c>_installFilterMode</c>: Compatible, Unfiltered, Bosses, Crests/Skills, Skins).
@@ -2442,11 +2475,16 @@ namespace SilksongMobileAPI
 
             var pageItems = catalog.Skip(_installPageIndex * InstallPageSize).Take(InstallPageSize).ToList();
 
+            bool isFetchingInitial = InGameModManager.Instance != null && InGameModManager.Instance.IsFetchingStore && catalog.Count <= 10;
+            string screenTitle = isFetchingInitial
+                ? "INSTALL MODS (LOADING...)"
+                : $"INSTALL MODS ({_installPageIndex + 1}/{totalPages})";
+
             BuildScrollableScreenLayout(
                 _installModsScreen,
-                $"INSTALL MODS ({_installPageIndex + 1}/{totalPages})",
+                screenTitle,
                 76f,
-                Math.Max(1, pageItems.Count + (totalPages > 1 ? 2 : 0)),
+                Math.Max(1, pageItems.Count + (totalPages > 1 ? 2 : 0) + (isFetchingInitial && catalog.Count > 0 ? 1 : 0)),
                 out var scrollPaneRt,
                 out var scrollbar,
                 out var controlPaneRt);
@@ -2464,6 +2502,20 @@ namespace SilksongMobileAPI
             }
             else
             {
+                if (isFetchingInitial)
+                {
+                    var loadingBtn = CreateRowButton(
+                        scrollPaneRt,
+                        "<color=#66EEFF>[ Fetching full Thunderstore catalog... ]</color>",
+                        null,
+                        26,
+                        56f);
+                    if (loadingBtn != null)
+                    {
+                        AttachScrollSelector(loadingBtn, scrollPaneRt, maskRt, scrollbar);
+                        selectables.Add(loadingBtn);
+                    }
+                }
                 if (totalPages > 1)
                 {
                     var prevNextTopBtn = CreateRowButton(
@@ -3965,7 +4017,7 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.79";
+        public const string CurrentVersionText = "2.9.8.80";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
         private static string AppendCacheBuster(string url)

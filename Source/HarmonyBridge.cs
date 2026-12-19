@@ -1236,8 +1236,13 @@ namespace SilksongMobileAPI
             {
                 if (obj == null)
                     throw new TargetException("Non-static field requires a target");
-                if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, obj.GetType(), "Cecil.FieldGetValue"))
-                    throw new ArgumentException($"Field {field.Name} defined on type {field.DeclaringType} is not a field on the target object which is of type {obj.GetType()}.", nameof(obj));
+                Type objType = obj.GetType();
+                if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, objType, "Cecil.FieldGetValue"))
+                {
+                    string declLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(field.DeclaringType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(field.DeclaringType));
+                    string objLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(objType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(objType));
+                    throw new ArgumentException($"Field {field.Name} defined on type {declLabel} is not a field on the target object which is of type {objLabel}.", nameof(obj));
+                }
             }
             if (field.IsLiteral)
             {
@@ -1276,8 +1281,13 @@ namespace SilksongMobileAPI
             {
                 if (obj == null)
                     throw new TargetException("Non-static field requires a target");
-                if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, obj.GetType(), "Cecil.FieldSetValue"))
-                    throw new ArgumentException($"Field {field.Name} defined on type {field.DeclaringType} is not a field on the target object which is of type {obj.GetType()}.", nameof(obj));
+                Type objType = obj.GetType();
+                if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, objType, "Cecil.FieldSetValue"))
+                {
+                    string declLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(field.DeclaringType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(field.DeclaringType));
+                    string objLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(objType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(objType));
+                    throw new ArgumentException($"Field {field.Name} defined on type {declLabel} is not a field on the target object which is of type {objLabel}.", nameof(obj));
+                }
             }
             if (field.IsLiteral)
                 throw new FieldAccessException("Cannot set a constant field");
@@ -1310,7 +1320,12 @@ namespace SilksongMobileAPI
                                 converted = null;
                             }
                             if (converted == null || !RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(targetType, converted.GetType(), "Cecil.FieldSetValueVal"))
-                                throw new ArgumentException($"Object of type '{value.GetType()}' cannot be converted to type '{ft}'.", nameof(value));
+                            {
+                                Type valType = value.GetType();
+                                string valLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(valType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(valType));
+                                string ftLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(ft, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(ft));
+                                throw new ArgumentException($"Object of type '{valLabel}' cannot be converted to type '{ftLabel}'.", nameof(value));
+                            }
                         }
                     }
                 }

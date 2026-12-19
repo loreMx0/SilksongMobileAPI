@@ -1,5 +1,11 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.80] - 2026-12-19
+
+### Fixed
+- **Normal & Godseeker Save Creation `SIGSEGV` in `FieldGetValueSafe` / `FieldSetValueSafe` (`HarmonyBridge`)**: Traced `tombstone_00` (`x0 = 0`, `x20 = 0x7AF0242358`, `x5 = "GameManager"`) after `[TypeGuard] Blocked unsafe IsAssignableFrom at 'Cecil.FieldGetValue'` (`Il2CppByRef`) to `FieldGetValueSafe` and `FieldSetValueSafe` interpolating `{field.DeclaringType}`, `{obj.GetType()}`, `{value.GetType()}`, and `{ft}` directly into `ArgumentException` messages (`RuntimeType.ToString()` → `Class::IsGeneric(NULL)`). Replaced all three exception messages with `RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(...)`.
+- **Install Mods Screen Stuck on 5 Fallback Mods (`InGameModMenu`)**: `FetchThunderstoreCatalogRoutine()` fetched the full Thunderstore catalog asynchronously without refreshing the open `Install Mods` screen (`_installModsScreen`) and kept `_storeCatalogRequested = true` permanently after a failed/timed-out request. Added `NativeModMenu.RefreshInstallModsScreenIfOpen()`, live `INSTALL MODS (LOADING...)` status row, `try/finally` retry reset on failure, `OnDisable`/`OnDestroy` state reset, and a 30s web request timeout.
+
 ## [v2.9.8.79] - 2026-12-18
 
 ### Fixed
