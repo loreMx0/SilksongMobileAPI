@@ -2286,7 +2286,7 @@ namespace SilksongMobileAPI
                 if (gm == null || !string.Equals(gm.sceneName, "Coral_Judge_Arena", StringComparison.OrdinalIgnoreCase))
                     return false;
             }
-            if (!meta.NeedsAnyRuntimeTypeCheck || meta.Bindings == null)
+            if (meta.Bindings == null)
                 return true;
 
             try
@@ -2294,13 +2294,15 @@ namespace SilksongMobileAPI
                 for (int i = 0; i < meta.Bindings.Length; i++)
                 {
                     var b = meta.Bindings[i];
-                    if (!b.NeedsRuntimeTypeCheck || b.CleanType == null) continue;
+                    if (b.CleanType == null || b.CleanType == typeof(object)) continue;
                     if (b.Kind == PatchParamKind.Instance)
                     {
                         if (instance != null)
                         {
                             var it = instance.GetType();
-                            if (it == null || !SafeIsAssignableFrom(b.CleanType, it, "Dispatch.Instance"))
+                            if (it == null) return false;
+                            if (!ReferenceEquals(it, b.CleanType) &&
+                                !SafeIsAssignableFrom(b.CleanType, it, meta.StateKey ?? "Dispatch.Instance"))
                                 return false;
                         }
                     }
@@ -2309,7 +2311,9 @@ namespace SilksongMobileAPI
                         if (resultBox != null)
                         {
                             var rt = resultBox.GetType();
-                            if (rt == null || !SafeIsAssignableFrom(b.CleanType, rt, "Dispatch.Result"))
+                            if (rt == null) return false;
+                            if (!ReferenceEquals(rt, b.CleanType) &&
+                                !SafeIsAssignableFrom(b.CleanType, rt, meta.StateKey ?? "Dispatch.Result"))
                                 return false;
                         }
                     }
@@ -2319,7 +2323,10 @@ namespace SilksongMobileAPI
                         if (argVal != null)
                         {
                             var at = argVal.GetType();
-                            if ((at == null || !SafeIsAssignableFrom(b.CleanType, at, "Dispatch.Arg")) && !(b.CleanType.IsEnum && argVal is IConvertible))
+                            if (at == null) return false;
+                            if (!ReferenceEquals(at, b.CleanType) &&
+                                !SafeIsAssignableFrom(b.CleanType, at, meta.StateKey ?? "Dispatch.Arg") &&
+                                !(b.CleanType.IsEnum && argVal is IConvertible))
                                 return false;
                         }
                     }

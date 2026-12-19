@@ -1,5 +1,11 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.81] - 2026-12-19
+
+### Fixed
+- **Post-Cutscene / Save Creation `SIGSEGV` in `RuntimeType.CheckValue` (`RuntimeHybridCLRAdapterBuilder`, `HarmonyBridge`)**: Traced `tombstone_00` (`#07 0x062dc67c RuntimeType.CheckValue` → `String.Format("Object of type '{0}' cannot be converted to type '{1}'.", ...)` on `x20 = 0x7AF0242358` `Il2CppByRef`) to `CanInvokePatchForInstanceAndResult` skipping `instance`/`resultBox`/`targetArgs` type validation when `meta.NeedsAnyRuntimeTypeCheck` was false, allowing an unsafe/mismatched object into `p.Method.Invoke(null, invokeArgs)`. Always validate non-`object` bindings with a zero-allocation `ReferenceEquals` fast path before `Method.Invoke`, and log rejected field names in `FieldGetValueSafe`/`FieldSetValueSafe` only on the failure branch.
+- **`GG_Entrance_Cutscene` Additive Particle Shader Fallback (`AssetHelperBridge`)**: Added `Particles/Additive`, `Sprites/Additive`, and `tk2d/AdditiveVertexColor` to startup native Android shader capture, logged the captured native shader list once at startup, and matched any captured `*Additive*` shader before falling back to alpha-blended `Sprites/Default`.
+
 ## [v2.9.8.80] - 2026-12-19
 
 ### Fixed

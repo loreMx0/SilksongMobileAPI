@@ -71,7 +71,10 @@ namespace SilksongMobileAPI
             "Legacy Shaders/Particles/Alpha Blended Premultiply",
             "Legacy Shaders/Particles/Multiply",
             "Legacy Shaders/Transparent/VertexLit",
-            "Mobile/Particles/Additive"
+            "Mobile/Particles/Additive",
+            "Particles/Additive",
+            "Sprites/Additive",
+            "tk2d/AdditiveVertexColor"
         };
 
         /// <summary>
@@ -104,7 +107,7 @@ namespace SilksongMobileAPI
                     if (sh != null && sh.isSupported && sh.name != "Hidden/InternalErrorShader")
                         _nativeAndroidShadersByName[name] = sh;
                 }
-                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreShaderGuard] Captured {_nativeAndroidShadersByName.Count} native Android shader(s) before HK bundle load.");
+                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreShaderGuard] Captured {_nativeAndroidShadersByName.Count} native Android shader(s) before HK bundle load: [{string.Join(", ", _nativeAndroidShadersByName.Keys)}]");
             }
             catch (Exception ex)
             {
@@ -151,6 +154,18 @@ namespace SilksongMobileAPI
                             return mobAdd;
                         if (_nativeAndroidShadersByName.TryGetValue("Legacy Shaders/Particles/Additive", out var legAdd) && legAdd != null)
                             return legAdd;
+                        if (_nativeAndroidShadersByName.TryGetValue("Particles/Additive", out var partAdd) && partAdd != null)
+                            return partAdd;
+                        if (_nativeAndroidShadersByName.TryGetValue("Sprites/Additive", out var sprAdd) && sprAdd != null)
+                            return sprAdd;
+                        if (_nativeAndroidShadersByName.TryGetValue("tk2d/AdditiveVertexColor", out var tkAdd) && tkAdd != null)
+                            return tkAdd;
+                        foreach (var kv in _nativeAndroidShadersByName)
+                        {
+                            if (kv.Value != null && !string.IsNullOrEmpty(kv.Key) &&
+                                kv.Key.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0)
+                                return kv.Value;
+                        }
                     }
                     if (_nativeAndroidShadersByName.TryGetValue("Particles/Standard Unlit", out var partSh) && partSh != null)
                         return partSh;

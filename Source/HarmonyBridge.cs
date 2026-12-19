@@ -1237,10 +1237,12 @@ namespace SilksongMobileAPI
                 if (obj == null)
                     throw new TargetException("Non-static field requires a target");
                 Type objType = obj.GetType();
-                if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, objType, "Cecil.FieldGetValue"))
+                if (!ReferenceEquals(field.DeclaringType, objType) &&
+                    !RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, objType, "Cecil.FieldGetValue"))
                 {
                     string declLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(field.DeclaringType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(field.DeclaringType));
                     string objLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(objType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(objType));
+                    SilksongMobileAPIPlugin.LogDiagnosticWarn($"[TypeGuard] FieldGetValueSafe rejected field '{field.Name}' on decl='{declLabel}', obj='{objLabel}'.");
                     throw new ArgumentException($"Field {field.Name} defined on type {declLabel} is not a field on the target object which is of type {objLabel}.", nameof(obj));
                 }
             }
@@ -1282,10 +1284,12 @@ namespace SilksongMobileAPI
                 if (obj == null)
                     throw new TargetException("Non-static field requires a target");
                 Type objType = obj.GetType();
-                if (!RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, objType, "Cecil.FieldSetValue"))
+                if (!ReferenceEquals(field.DeclaringType, objType) &&
+                    !RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(field.DeclaringType, objType, "Cecil.FieldSetValue"))
                 {
                     string declLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(field.DeclaringType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(field.DeclaringType));
                     string objLabel = RuntimeHybridCLRAdapterBuilder.SafeTypeLabel(objType, RuntimeHybridCLRAdapterBuilder.IsSafeRuntimeType(objType));
+                    SilksongMobileAPIPlugin.LogDiagnosticWarn($"[TypeGuard] FieldSetValueSafe rejected field '{field.Name}' on decl='{declLabel}', obj='{objLabel}'.");
                     throw new ArgumentException($"Field {field.Name} defined on type {declLabel} is not a field on the target object which is of type {objLabel}.", nameof(obj));
                 }
             }

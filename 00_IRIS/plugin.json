@@ -1,16 +1,16 @@
 {
-  "Name": "IRIS v2.9.8.80",
+  "Name": "IRIS v2.9.8.81",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "bb303e6866451d717d238f7dbc0e746d6cad87eabf80646a1785f5ebf2bd3e86",
-  "Version": "2.9.8.80",
+  "Sha256": "497580cf51730931a31e551e5a9ab52e2bbc6ad4bf70205d9c28653e73fa8cd3",
+  "Version": "2.9.8.81",
   "Highlights": [
-    "Fixed Normal & Godseeker new-save SIGSEGV in FieldGetValueSafe/FieldSetValueSafe (no longer calls Type.ToString() on unsafe Il2CppByRef types)",
-    "Fixed Install Mods screen staying stuck on the 5 fallback mods (now auto-refreshes when Thunderstore catalog finishes loading and retries on timeout)",
-    "Fixed post-cutscene GG_Atrium SIGSEGV when logging rejected invalid TypeHandles",
-    "Fixed Godseeker mode button missing after v2.9.8.77",
-    "Fixed HK1 Godhome cutscene particle shader rebinding"
+    "Fixed post-cutscene / new-save RuntimeType.CheckValue SIGSEGV by validating patch dispatch arguments with a zero-allocation ReferenceEquals fast path before Method.Invoke",
+    "Improved GG_Entrance_Cutscene additive particle shader fallback (matches native Android additive shaders before falling back to Sprites/Default)",
+    "Fixed Normal & Godseeker new-save SIGSEGV in FieldGetValueSafe/FieldSetValueSafe",
+    "Fixed Install Mods screen staying stuck on the 5 fallback mods (now auto-refreshes when Thunderstore catalog finishes loading)",
+    "Fixed Godseeker mode button missing after v2.9.8.77"
   ]
 }
