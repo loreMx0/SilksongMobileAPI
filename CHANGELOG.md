@@ -1,5 +1,12 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.90] - 2026-12-19
+
+### Fixed
+- **`BonemasterMachinesOnFsmStart` Multi-Mod `BossKit.Fight.Rig.Relink` & Full Stack Trace (`Source/AssetHelperBridge.cs`)**:
+  - Resolved `BossKit.Fight.Rig` from `builder.Method?.DeclaringType?.Assembly` (with fallback to `Bonemaster`) so Mentor Vespa's `BossKit.Fight.Rig.Relink(instance)` runs after `Brain.Build`.
+  - Logged full `key` and exception stack trace (`{ex}`) instead of only `{ex.Message}` so any remaining `Brain.Build` NRE pinpoints the exact method.
+
 ## [v2.9.8.89] - 2026-12-19
 
 ### Fixed

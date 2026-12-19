@@ -2697,13 +2697,15 @@ namespace SilksongMobileAPI
                 try
                 {
                     builder(instance);
-                    var rigType = Type.GetType("BossKit.Fight.Rig, Bonemaster", false);
+                    var builderAsm = builder.Method?.DeclaringType?.Assembly;
+                    var rigType = builderAsm?.GetType("BossKit.Fight.Rig", false)
+                               ?? Type.GetType("BossKit.Fight.Rig, Bonemaster", false);
                     var relinkMi = rigType?.GetMethod("Relink", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                     relinkMi?.Invoke(null, new object[] { instance });
                 }
                 catch (Exception ex)
                 {
-                    SilksongMobileAPIPlugin.LogDiagnosticError($"[AssetHelperBridge] BonemasterMachines build failed: {ex.Message}");
+                    SilksongMobileAPIPlugin.LogDiagnosticError($"[AssetHelperBridge] BonemasterMachines build failed for '{key}': {ex}");
                 }
             }
         }
