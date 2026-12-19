@@ -1,5 +1,13 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.86] - 2026-12-19
+
+### Fixed
+- **Mentor Vespa (`Vespa.dll`) Android Split-Bundle Resolution (`AssetHelperBridge`)**:
+  - Confirmed from `base.apk` that Android Silksong splits individual tk2d animation/collection assets into space-stripped bundles (`animations2_assets_assets_animations_hornetenemies_vespabossanim.prefab_*.bundle`, `tk2d_assets_assets_collections_vespabossclndata_*.bundle`, `animations2_assets_assets_animations_hornetenemies_silkbossanim.prefab_*.bundle`, `tk2d_assets_assets_collections_silkbossclndata_*.bundle`) rather than PC's `tk2danimations_assets_areamemory.bundle`.
+  - Added `"vespabossanim"`, `"vespabossclndata"`, `"silkbossanim"`, `"silkbossclndata"` (plus space-stripped `GameObject` want names with length >= 8) to `CoOpenAndPreloadAllMentorVespaBorrowWants` so the actual Android bundles open at preload.
+  - Updated `TryLoadFromIndexedBundles` to also query space-stripped keys (`cleanName.Replace(" ", "")`) so `"Vespa Boss Anim"` and `"Silk Boss Anim"` resolve in O(1) against Android's space-stripped bundle asset paths (`vespabossanim.prefab`, `silkbossanim.prefab`).
+
 ## [v2.9.8.85] - 2026-12-19
 
 ### Fixed

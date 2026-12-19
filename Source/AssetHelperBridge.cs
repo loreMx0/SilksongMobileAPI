@@ -1681,9 +1681,13 @@ namespace SilksongMobileAPI
                 return cachedObj;
 
             string cleanName = Path.GetFileNameWithoutExtension(wantName.Replace('\\', '/'));
-            string[] keys = (!string.IsNullOrEmpty(cleanName) && !string.Equals(cleanName, wantName, StringComparison.OrdinalIgnoreCase))
-                ? new string[] { wantName, cleanName }
-                : new string[] { wantName };
+            string noSpace = (!string.IsNullOrEmpty(cleanName) && cleanName.IndexOf(' ') >= 0) ? cleanName.Replace(" ", "") : null;
+            var keyList = new List<string>(3) { wantName };
+            if (!string.IsNullOrEmpty(cleanName) && !string.Equals(cleanName, wantName, StringComparison.OrdinalIgnoreCase))
+                keyList.Add(cleanName);
+            if (!string.IsNullOrEmpty(noSpace) && !string.Equals(noSpace, cleanName, StringComparison.OrdinalIgnoreCase))
+                keyList.Add(noSpace);
+            string[] keys = keyList.ToArray();
 
             for (int k = 0; k < keys.Length; k++)
             {
@@ -5259,6 +5263,10 @@ namespace SilksongMobileAPI
 
             var requestedBundles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
+                "vespabossanim",
+                "vespabossclndata",
+                "silkbossanim",
+                "silkbossclndata",
                 "tk2danimations_assets_areamemory",
                 "tk2dcollections_assets_areamemory",
                 "red_memory.spriteatlas",
@@ -5286,6 +5294,15 @@ namespace SilksongMobileAPI
                     {
                         for (int ai = 0; ai < alsoArr.Length; ai++)
                             if (!string.IsNullOrEmpty(alsoArr[ai])) requestedBundles.Add(alsoArr[ai].TrimEnd('_'));
+                    }
+                    // Android splits individual tk2d/prefab assets into space-stripped bundle keys (e.g. "Vespa Boss Anim" -> "vespabossanim").
+                    string wName = wf?.Name?.GetValue(w) as string;
+                    Type wKind = wf?.Kind?.GetValue(w) as Type;
+                    if (wKind == typeof(GameObject) && !string.IsNullOrEmpty(wName) && wName.IndexOf(' ') >= 0)
+                    {
+                        string stripped = wName.Replace(" ", "");
+                        if (stripped.Length >= 8)
+                            requestedBundles.Add(stripped);
                     }
                 }
             }
