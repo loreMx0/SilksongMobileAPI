@@ -1,5 +1,12 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.87] - 2026-12-19
+
+### Fixed
+- **`System.Threading.Tasks.Parallel` Cecil Shim (`CecilCore/CecilEngine.cs`, `Source/BepInExShims.cs`, `Source/EmbeddedPayloads.cs`)**:
+  - Fixes `System.MissingMethodException: MethodNotFind System.Threading.Tasks.Parallel::For` in `Vespa.Boss.Moves.ChargeBlade.Get` / `ChargeTheirs` / `NeedleConduction` (which aborted `Vespa.Boss.Body.Spawn` inside `Memory_Red` after `Vespa Boss Anim` loaded).
+  - Added sequential `BepInExShims.ParallelForVoid(int, int, Action<int>)` and `BepInExShims.ParallelInvoke(Action[])` (avoiding any reference to IL2CPP-stripped `ParallelLoopResult`) and redirected `System.Threading.Tasks.Parallel::For` (when followed by `Pop`, replaced in-place with `Nop` to preserve branch targets) and `Parallel::Invoke` in `CecilEngine.cs`, then rebuilt and re-embedded `CecilCoreGZip`.
+
 ## [v2.9.8.86] - 2026-12-19
 
 ### Fixed

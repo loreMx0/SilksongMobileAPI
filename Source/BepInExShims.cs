@@ -56,6 +56,22 @@ namespace SilksongMobileAPI
             key.time = time;
             return key;
         }
+
+        /// <summary>Sequential fallback for IL2CPP-stripped <see cref="System.Threading.Tasks.Parallel.For(int, int, Action{int})"/> when the return value is discarded.</summary>
+        public static void ParallelForVoid(int fromInclusive, int toExclusive, Action<int> body)
+        {
+            if (body == null) return;
+            for (int i = fromInclusive; i < toExclusive; i++)
+                body(i);
+        }
+
+        /// <summary>Sequential fallback for IL2CPP-stripped <see cref="System.Threading.Tasks.Parallel.Invoke(Action[])"/>.</summary>
+        public static void ParallelInvoke(Action[] actions)
+        {
+            if (actions == null) return;
+            for (int i = 0; i < actions.Length; i++)
+                actions[i]?.Invoke();
+        }
     }
 
     /// <summary>

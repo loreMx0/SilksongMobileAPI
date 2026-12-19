@@ -4623,6 +4623,40 @@ namespace SilksongMobileAPI.CecilCore
                             }
                         }
 
+                        // 9h. System.Threading.Tasks.Parallel redirect (stripped in Silksong Android IL2CPP)
+                        if (ins.OpCode == OpCodes.Call && declFull == "System.Threading.Tasks.Parallel")
+                        {
+                            if (mName == "For" && mr.Parameters.Count == 3 &&
+                                mr.Parameters[0].ParameterType.FullName == "System.Int32" &&
+                                mr.Parameters[1].ParameterType.FullName == "System.Int32" &&
+                                mr.Parameters[2].ParameterType.FullName.StartsWith("System.Action`1", StringComparison.Ordinal) &&
+                                i + 1 < instrs.Count && instrs[i + 1].OpCode == OpCodes.Pop)
+                            {
+                                var shimType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.BepInExShims");
+                                var shimMi = shimType?.GetMethod("ParallelForVoid", BindingFlags.Static | BindingFlags.Public);
+                                if (shimMi != null)
+                                {
+                                    ins.Operand = mod.ImportReference(shimMi);
+                                    instrs[i + 1].OpCode = OpCodes.Nop;
+                                    instrs[i + 1].Operand = null;
+                                    count++;
+                                    continue;
+                                }
+                            }
+                            else if (mName == "Invoke" && mr.Parameters.Count == 1 &&
+                                     mr.Parameters[0].ParameterType.FullName == "System.Action[]")
+                            {
+                                var shimType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.BepInExShims");
+                                var shimMi = shimType?.GetMethod("ParallelInvoke", BindingFlags.Static | BindingFlags.Public);
+                                if (shimMi != null)
+                                {
+                                    ins.Operand = mod.ImportReference(shimMi);
+                                    count++;
+                                    continue;
+                                }
+                            }
+                        }
+
                         // 10. Auto-stub stripped UnityEngine calls
                         if (declFull.StartsWith("UnityEngine.", StringComparison.Ordinal))
                         {
