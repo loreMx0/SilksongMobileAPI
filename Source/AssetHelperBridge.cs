@@ -5247,14 +5247,20 @@ namespace SilksongMobileAPI
             if (vespaAsm == null) yield break;
             ModPreloaderScreen.StatusText = "Preloading Mentor Vespa Asset Bundles...";
 
+            // Pin Memory_Red scene dependency bundles (includes tk2danimations_assets_areamemory / tk2dcollections_assets_areamemory for "Vespa Boss Anim")
+            yield return CoHoldSceneDependencyBundles("Memory_Red");
+
             var borrowType = vespaAsm.GetType("BossKit.World.Borrow", false);
             if (borrowType == null) yield break;
 
             var wantsList = borrowType.GetField("wants", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as System.Collections.IList;
             var openedList = borrowType.GetField("opened", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as IList<UnityEngine.AssetBundle>;
+            var openedNamesSet = borrowType.GetField("openedNames", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as HashSet<string>;
 
             var requestedBundles = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
+                "tk2danimations_assets_areamemory",
+                "tk2dcollections_assets_areamemory",
                 "red_memory.spriteatlas",
                 "memory.spriteatlas",
                 "hornet.spriteatlas",
@@ -5289,10 +5295,10 @@ namespace SilksongMobileAPI
             {
                 foreach (var locator in Addressables.ResourceLocators)
                 {
-                    if (locator == null) continue;
+                    if (locator == null || locator.Keys == null) continue;
                     foreach (var keyObj in locator.Keys)
                     {
-                        if (!(keyObj is string catalogKey)) continue;
+                        if (!(keyObj is string catalogKey) || string.IsNullOrEmpty(catalogKey)) continue;
                         bool matched = false;
                         foreach (var req in requestedBundles)
                         {
@@ -5303,10 +5309,32 @@ namespace SilksongMobileAPI
                             }
                         }
                         if (!matched) continue;
-                        if (locator.Locate(catalogKey, typeof(IAssetBundleResource), out var locs) && locs != null)
+                        if (locator.Locate(catalogKey, null, out var locs) && locs != null)
                         {
                             for (int li = 0; li < locs.Count; li++)
-                                if (locs[li] != null && !toOpenLocs.Contains(locs[li])) toOpenLocs.Add(locs[li]);
+                            {
+                                var loc = locs[li];
+                                if (loc == null) continue;
+                                if (loc.ResourceType == typeof(IAssetBundleResource) ||
+                                    (loc.ResourceType != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(typeof(IAssetBundleResource), loc.ResourceType, "MentorVespa.BundleLoc")))
+                                {
+                                    if (!toOpenLocs.Contains(loc)) toOpenLocs.Add(loc);
+                                }
+                                if (loc.HasDependencies && loc.Dependencies != null)
+                                {
+                                    for (int d = 0; d < loc.Dependencies.Count; d++)
+                                    {
+                                        var dep = loc.Dependencies[d];
+                                        if (dep != null &&
+                                            (dep.ResourceType == typeof(IAssetBundleResource) ||
+                                             (dep.ResourceType != null && RuntimeHybridCLRAdapterBuilder.SafeIsAssignableFrom(typeof(IAssetBundleResource), dep.ResourceType, "MentorVespa.BundleDep"))) &&
+                                            !toOpenLocs.Contains(dep))
+                                        {
+                                            toOpenLocs.Add(dep);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -5339,6 +5367,8 @@ namespace SilksongMobileAPI
                                     IndexAssetBundlePaths(ab);
                                     if (openedList != null && !openedList.Contains(ab))
                                         openedList.Add(ab);
+                                    if (openedNamesSet != null && !string.IsNullOrEmpty(ab.name))
+                                        openedNamesSet.Add(ab.name);
                                 }
                             }
                             catch { }
@@ -5347,10 +5377,11 @@ namespace SilksongMobileAPI
                 }
             }
 
-            PrewarmBonemasterGlobalCaches();
+            PrewarmBonemasterGlobalCaches(forceRefreshArrays: true);
 
             int resolvedWants = 0;
             int totalWants = wantsList?.Count ?? 0;
+            var missingNames = new List<string>(10);
             if (wantsList != null)
             {
                 for (int i = 0; i < wantsList.Count; i++)
@@ -5366,6 +5397,7 @@ namespace SilksongMobileAPI
                     }
                     try
                     {
+                        string wName = wf.Name?.GetValue(w) as string ?? "";
                         wf.Tried?.SetValue(w, true);
                         var found = BonemasterBorrowFindLoaded(w);
                         if (found != null)
@@ -5374,12 +5406,227 @@ namespace SilksongMobileAPI
                             wf.Got.SetValue(w, found);
                             resolvedWants++;
                         }
+                        else
+                        {
+                            if (!string.IsNullOrEmpty(wName))
+                            {
+                                // Never permanently blacklist Vespa's core animation library so Memory_Red can still resolve it if needed
+                                if (string.Equals(wName, "Vespa Boss Anim", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _bmFailedWants.Remove(wName);
+                                    wf.Tried?.SetValue(w, false);
+                                }
+                                if (missingNames.Count < 10)
+                                    missingNames.Add(wName);
+                            }
+                        }
                     }
                     catch { }
                 }
             }
 
-            SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Preloaded {resolvedWants}/{totalWants} Mentor Vespa Borrow wants & {toOpenLocs.Count} Android bundle(s).");
+            string missingSuffix = missingNames.Count > 0 ? $" | missing=[{string.Join(", ", missingNames)}]" : "";
+            SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Preloaded {resolvedWants}/{totalWants} Mentor Vespa Borrow wants & {toOpenLocs.Count} Android bundle(s).{missingSuffix}");
+        }
+
+        /// <summary>
+        /// Ensures Kiahah-Mentor_Vespa properly stages in <c>Memory_Red</c> when entered via the Hive Tile
+        /// (<c>door_wakeInRedMemory Hive</c>): logs staging state diagnostics, late-resolves <c>Vespa Boss Anim</c>
+        /// if it only became available when <c>Memory_Red</c> loaded, and triggers <c>ResidentRoom.Stage</c>
+        /// as a fallback if <c>ResidentRoom.StagedNow</c> is true and Vespa was not yet staged.
+        /// </summary>
+        private static void EnsureMentorVespaArenaActive(Scene scene)
+        {
+            if (SilksongMobileAPIPlugin.CfgEnableMentorVespaBridge != null && !SilksongMobileAPIPlugin.CfgEnableMentorVespaBridge.Value)
+                return;
+
+            if (!scene.IsValid() || !scene.isLoaded || !string.Equals(scene.name, "Memory_Red", StringComparison.OrdinalIgnoreCase))
+            {
+                scene = SceneManager.GetSceneByName("Memory_Red");
+                if (!scene.IsValid() || !scene.isLoaded)
+                    return;
+            }
+
+            Assembly vespaAsm = null;
+            foreach (var a in SilksongMobileAPI.HarmonyBridge.GetCachedLoadedAssemblies())
+            {
+                if (a != null && string.Equals(a.GetName().Name, "Vespa", StringComparison.OrdinalIgnoreCase))
+                {
+                    vespaAsm = a;
+                    break;
+                }
+            }
+            if (vespaAsm == null) return;
+
+            try
+            {
+                string gate = GameManager.instance != null ? (GameManager.instance.entryGateName ?? "") : "";
+                var entryType = vespaAsm.GetType("Vespa.World.Entry", false);
+                var bodyType = vespaAsm.GetType("Vespa.Boss.Body", false);
+                var roomType = vespaAsm.GetType("Vespa.World.Room", false);
+                var settingsType = vespaAsm.GetType("Vespa.Settings", false);
+                var rrType = vespaAsm.GetType("BossKit.World.ResidentRoom", false);
+
+                bool entryHers = false;
+                bool alwaysHere = false;
+                bool bodyReady = false;
+                bool roomStaged = false;
+                try { entryHers = (bool)(entryType?.GetProperty("Hers", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) ?? false); } catch { }
+                try
+                {
+                    var alwaysCfg = settingsType?.GetField("AlwaysHere", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null);
+                    if (alwaysCfg != null)
+                        alwaysHere = (bool)(alwaysCfg.GetType().GetProperty("Value", BindingFlags.Instance | BindingFlags.Public)?.GetValue(alwaysCfg) ?? false);
+                }
+                catch { }
+                try { bodyReady = (bool)(bodyType?.GetProperty("Ready", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) ?? false); } catch { }
+                try { roomStaged = (bool)(roomType?.GetField("StagedNow", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) ?? false); } catch { }
+
+                bool hasArena = false;
+                var roots = scene.GetRootGameObjects();
+                if (roots != null)
+                {
+                    for (int ri = 0; ri < roots.Length && !hasArena; ri++)
+                    {
+                        var r = roots[ri];
+                        if (r == null) continue;
+                        if (string.Equals(r.name, "Arena Vespa", StringComparison.Ordinal) || r.transform.Find("Arena Vespa") != null)
+                        {
+                            hasArena = true;
+                            break;
+                        }
+                        var trs = r.GetComponentsInChildren<Transform>(true);
+                        for (int ti = 0; ti < trs.Length; ti++)
+                        {
+                            if (trs[ti] != null && string.Equals(trs[ti].name, "Arena Vespa", StringComparison.Ordinal))
+                            {
+                                hasArena = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Memory_Red loaded: gate='{gate}', Entry.Hers={entryHers}, AlwaysHere={alwaysHere}, Body.Ready={bodyReady}, Room.StagedNow={roomStaged}, ArenaVespa={hasArena}");
+
+                bool wantsFight = string.Equals(gate, "door_wakeInRedMemory Hive", StringComparison.Ordinal) && (entryHers || alwaysHere);
+                if (wantsFight && !roomStaged && !hasArena)
+                {
+                    // If Vespa Boss Anim wasn't resolved during title preload, resolve it now that Memory_Red is loaded
+                    if (!bodyReady)
+                    {
+                        _bmFailedWants.Remove("Vespa Boss Anim");
+                        tk2dSpriteAnimation foundAnim = null;
+                        var anims = Resources.FindObjectsOfTypeAll<tk2dSpriteAnimation>();
+                        if (anims != null)
+                        {
+                            for (int i = 0; i < anims.Length; i++)
+                            {
+                                if (anims[i] != null && string.Equals(anims[i].name, "Vespa Boss Anim", StringComparison.Ordinal))
+                                {
+                                    foundAnim = anims[i];
+                                    break;
+                                }
+                            }
+                        }
+                        if (foundAnim != null && foundAnim.gameObject != null)
+                        {
+                            var borrowType = vespaAsm.GetType("BossKit.World.Borrow", false);
+                            var wantsList = borrowType?.GetField("wants", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(null) as IList;
+                            if (wantsList != null)
+                            {
+                                for (int i = 0; i < wantsList.Count; i++)
+                                {
+                                    var w = wantsList[i];
+                                    if (w == null) continue;
+                                    var wf = GetBorrowWantFields(w.GetType());
+                                    if (wf != null && wf.Got != null && string.Equals(wf.Name?.GetValue(w) as string, "Vespa Boss Anim", StringComparison.Ordinal))
+                                    {
+                                        foundAnim.gameObject.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+                                        if (wf.Got.FieldType.IsAssignableFrom(typeof(GameObject)))
+                                            wf.Got.SetValue(w, foundAnim.gameObject);
+                                        else if (wf.Got.FieldType.IsAssignableFrom(typeof(tk2dSpriteAnimation)))
+                                            wf.Got.SetValue(w, foundAnim);
+                                        wf.Tried?.SetValue(w, true);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        try { bodyReady = (bool)(bodyType?.GetProperty("Ready", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(null) ?? false); } catch { }
+                        SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Late-resolved Vespa Boss Anim: found={(foundAnim != null)}, Body.Ready={bodyReady}");
+                    }
+
+                    // Fallback: check ResidentRoom.StagedNow (respects Enabled, Body.Ready, Hers/AlwaysHere, and Beaten/Rematch) before invoking Stage(scene)
+                    if (bodyReady && rrType != null)
+                    {
+                        var roomsList = rrType.GetField("rooms", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) as IList;
+                        if (roomsList != null)
+                        {
+                            for (int i = 0; i < roomsList.Count; i++)
+                            {
+                                var roomObj = roomsList[i];
+                                if (roomObj == null) continue;
+                                string rName = roomObj.GetType().GetField("Room", BindingFlags.Instance | BindingFlags.Public)?.GetValue(roomObj) as string;
+                                if (string.Equals(rName, "Memory_Red", StringComparison.Ordinal))
+                                {
+                                    bool rrStagedNow = false;
+                                    try
+                                    {
+                                        var stagedProp = roomObj.GetType().GetProperty("StagedNow", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                                        if (stagedProp != null)
+                                            rrStagedNow = (bool)(stagedProp.GetValue(roomObj) ?? false);
+                                    }
+                                    catch { }
+
+                                    if (!rrStagedNow)
+                                    {
+                                        SilksongMobileAPIPlugin.LogDiagnosticAlways("[MentorVespaBridge] ResidentRoom.StagedNow is false (e.g. beaten with Rematch off); skipping fallback Stage.");
+                                        break;
+                                    }
+
+                                    var stageMi = roomObj.GetType().GetMethod("Stage", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, new[] { typeof(Scene) }, null);
+                                    stageMi?.Invoke(roomObj, new object[] { scene });
+                                    SilksongMobileAPIPlugin.LogDiagnosticAlways("[MentorVespaBridge] Fallback: Invoked ResidentRoom.Stage for Memory_Red.");
+
+                                    // Ensure door_wakeInRedMemory Hive Wake Up FSM cuts short the vanilla Timeline if it already ran Start()
+                                    GameObject doorGo = null;
+                                    if (roots != null)
+                                    {
+                                        for (int ri = 0; ri < roots.Length && doorGo == null; ri++)
+                                        {
+                                            if (roots[ri] == null) continue;
+                                            if (string.Equals(roots[ri].name, "door_wakeInRedMemory Hive", StringComparison.Ordinal))
+                                                doorGo = roots[ri];
+                                            else
+                                            {
+                                                var foundDoor = roots[ri].transform.Find("door_wakeInRedMemory Hive");
+                                                if (foundDoor != null) doorGo = foundDoor.gameObject;
+                                            }
+                                        }
+                                    }
+                                    if (doorGo == null) doorGo = GameObject.Find("door_wakeInRedMemory Hive");
+                                    if (doorGo != null)
+                                    {
+                                        var wakeFsm = PlayMakerFSM.FindFsmOnGameObject(doorGo, "Wake Up");
+                                        if (wakeFsm != null)
+                                        {
+                                            var wakeUpMi = roomType?.GetMethod("WakeUp", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(PlayMakerFSM) }, null);
+                                            wakeUpMi?.Invoke(null, new object[] { wakeFsm });
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Memory_Red staging check warning: {ex.Message}");
+            }
         }
 
         /// <summary>
@@ -8531,6 +8778,10 @@ namespace SilksongMobileAPI
                     {
                         SilksongMobileAPIPlugin.Instance.StartCoroutine(CoEnsureBonemasterArenaActive());
                     }
+                }
+                else if (string.Equals(scName, "Memory_Red", StringComparison.OrdinalIgnoreCase))
+                {
+                    EnsureMentorVespaArenaActive(SceneManager.GetSceneByName("Memory_Red"));
                 }
                 else if (string.Equals(scName, "Song_Tower_01", StringComparison.OrdinalIgnoreCase))
                 {

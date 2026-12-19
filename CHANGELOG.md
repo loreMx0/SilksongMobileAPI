@@ -1,5 +1,12 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.85] - 2026-12-19
+
+### Fixed
+- **Mentor Vespa (`Vespa.dll`) Bundle Preload & `Memory_Red` Staging (`AssetHelperBridge`)**:
+  - Updated `CoOpenAndPreloadAllMentorVespaBorrowWants` to pin `Memory_Red` dependency bundles via `CoHoldSceneDependencyBundles("Memory_Red")`, explicitly include `tk2danimations_assets_areamemory` / `tk2dcollections_assets_areamemory`, collect Addressables `loc.Dependencies` (matching Bonemaster's working loader), populate `BossKit.World.Borrow.openedNames`, refresh global caches with `PrewarmBonemasterGlobalCaches(forceRefreshArrays: true)`, stop permanently blacklisting `"Vespa Boss Anim"` in `_bmFailedWants`, and log any unresolved Borrow want names.
+  - Added `CoEnsureMentorVespaArenaActive` on `Memory_Red` load (gated by `[BossFixes] EnableMentorVespaBridge`) to log exact `gate` / `Entry.Hers` / `Body.Ready` / `Room.StagedNow` / `Arena Vespa` diagnostics, late-resolve `"Vespa Boss Anim"` if it only becomes available inside `Memory_Red`, and invoke `BossKit.World.ResidentRoom.Stage` + `Vespa.World.Room.WakeUp` as a fallback so the boss fight stages instead of playing the vanilla starting cutscene.
+
 ## [v2.9.8.84] - 2026-12-19
 
 ### Fixed
