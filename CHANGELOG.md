@@ -1,5 +1,10 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.82] - 2026-12-19
+
+### Changed
+- **Startup Native Shader Diagnostic (`AssetHelperBridge`)**: Promoted the one-time startup `[HkCoreShaderGuard] Captured ... native Android shader(s)` log from `LogDiagnosticInfo` to `LogDiagnosticAlways` so the full list of Android-native shaders is always visible in `LogOutput.log` and `ModLog.log`.
+
 ## [v2.9.8.81] - 2026-12-19
 
 ### Fixed

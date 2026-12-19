@@ -1,11 +1,11 @@
 {
-  "Name": "IRIS v2.9.8.81",
+  "Name": "IRIS v2.9.8.82",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
   "Sha256": "497580cf51730931a31e551e5a9ab52e2bbc6ad4bf70205d9c28653e73fa8cd3",
-  "Version": "2.9.8.81",
+  "Version": "2.9.8.82",
   "Highlights": [
     "Fixed post-cutscene / new-save RuntimeType.CheckValue SIGSEGV by validating patch dispatch arguments with a zero-allocation ReferenceEquals fast path before Method.Invoke",
     "Improved GG_Entrance_Cutscene additive particle shader fallback (matches native Android additive shaders before falling back to Sprites/Default)",

@@ -107,7 +107,7 @@ namespace SilksongMobileAPI
                     if (sh != null && sh.isSupported && sh.name != "Hidden/InternalErrorShader")
                         _nativeAndroidShadersByName[name] = sh;
                 }
-                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreShaderGuard] Captured {_nativeAndroidShadersByName.Count} native Android shader(s) before HK bundle load: [{string.Join(", ", _nativeAndroidShadersByName.Keys)}]");
+                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] Captured {_nativeAndroidShadersByName.Count} native Android shader(s) before HK bundle load: [{string.Join(", ", _nativeAndroidShadersByName.Keys)}]");
             }
             catch (Exception ex)
             {
