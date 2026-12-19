@@ -1,5 +1,13 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.89] - 2026-12-19
+
+### Fixed
+- **`BossKit.Core.GpuCopy.ReadNow` & `Texture2D.GetPixelData<ushort>().ToArray()` Android IL2CPP Shims (`Source/BepInExShims.cs`, `CecilCore/CecilEngine.cs`, `Source/EmbeddedPayloads.cs`)**:
+  - Fixes `NullReferenceException` in `BossKit.Core.GpuCopy.ToBytes` caused by IL2CPP-stripped `Texture2D.GetPixelData<ushort>(0).ToArray()` returning `null` inside `Vespa.Boss.Moves.ChargeTheirs.Source.ReadNew` (and `QueensVerdict.cs:1584`).
+  - Added `BepInExShims.GpuCopyReadNow(RenderTexture, bool)` (reads via `TextureFormat.RGBA32` + `GetPixels32()` + optional linear-to-sRGB 256-entry LUT, always restoring `RenderTexture.active` and releasing the temporary `RenderTexture`) and `BepInExShims.GetTexturePixelDataUShortArray(Texture2D, int)` (uses non-generic `GetRawTextureData()` + `Buffer.BlockCopy` with `GetPixels()`/`Mathf.FloatToHalf` fallback).
+  - Added Cecil passes `9i` and `9j`, bumped `CacheVersionTag` to `"v29889"`, and re-embedded `CecilCoreGZip`.
+
 ## [v2.9.8.88] - 2026-12-19
 
 ### Fixed

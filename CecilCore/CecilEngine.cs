@@ -127,7 +127,7 @@ namespace SilksongMobileAPI.CecilCore
 
         // Explicit per-build cache folder tag (HybridCLR Assembly.Load(byte[]) returns Guid.Empty for ModuleVersionId,
         // which previously froze the folder at .cecil_cache_00000000 and served stale pre-rewrite mod DLLs across updates).
-        private const string CacheVersionTag = "v29888";
+        private const string CacheVersionTag = "v29889";
         private static readonly string CacheFolderName = ".cecil_cache_" + CacheVersionTag;
 
         /// <summary>
@@ -4654,6 +4654,54 @@ namespace SilksongMobileAPI.CecilCore
                                     count++;
                                     continue;
                                 }
+                            }
+                        }
+
+                        // 9i. BossKit.Core.GpuCopy::ReadNow redirect (avoids stripped Texture2D.GetPixelData<ushort> / RGBAHalf on Android IL2CPP)
+                        if (ins.OpCode == OpCodes.Call && declFull == "BossKit.Core.GpuCopy" && mName == "ReadNow" &&
+                            mr.Parameters.Count == 2 &&
+                            mr.Parameters[0].ParameterType.FullName == "UnityEngine.RenderTexture" &&
+                            mr.Parameters[1].ParameterType.FullName == "System.Boolean")
+                        {
+                            var shimType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.BepInExShims");
+                            var shimMi = shimType?.GetMethod("GpuCopyReadNow", BindingFlags.Static | BindingFlags.Public);
+                            if (shimMi != null)
+                            {
+                                ins.Operand = mod.ImportReference(shimMi);
+                                count++;
+                                continue;
+                            }
+                        }
+
+                        // 9j. Texture2D::GetPixelData<ushort>(int).ToArray() redirect (stripped generic NativeArray<ushort> in Android IL2CPP)
+                        if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
+                            declFull == "UnityEngine.Texture2D" && mName == "GetPixelData" &&
+                            mr is GenericInstanceMethod gimPx && gimPx.GenericArguments.Count == 1 &&
+                            gimPx.GenericArguments[0].FullName == "System.UInt16" &&
+                            mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.Int32" &&
+                            i + 3 < instrs.Count &&
+                            (instrs[i + 1].OpCode == OpCodes.Stloc || instrs[i + 1].OpCode == OpCodes.Stloc_S ||
+                             instrs[i + 1].OpCode == OpCodes.Stloc_0 || instrs[i + 1].OpCode == OpCodes.Stloc_1 ||
+                             instrs[i + 1].OpCode == OpCodes.Stloc_2 || instrs[i + 1].OpCode == OpCodes.Stloc_3) &&
+                            (instrs[i + 2].OpCode == OpCodes.Ldloca || instrs[i + 2].OpCode == OpCodes.Ldloca_S) &&
+                            instrs[i + 3].OpCode == OpCodes.Call &&
+                            instrs[i + 3].Operand is MethodReference toArrMr &&
+                            toArrMr.Name == "ToArray" &&
+                            toArrMr.DeclaringType.FullName.StartsWith("Unity.Collections.NativeArray`1", StringComparison.Ordinal))
+                        {
+                            var shimType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.BepInExShims");
+                            var shimMi = shimType?.GetMethod("GetTexturePixelDataUShortArray", BindingFlags.Static | BindingFlags.Public);
+                            if (shimMi != null)
+                            {
+                                ins.OpCode = OpCodes.Call;
+                                ins.Operand = mod.ImportReference(shimMi);
+                                for (int k = 1; k <= 3; k++)
+                                {
+                                    instrs[i + k].OpCode = OpCodes.Nop;
+                                    instrs[i + k].Operand = null;
+                                }
+                                count++;
+                                continue;
                             }
                         }
 

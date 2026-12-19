@@ -72,6 +72,102 @@ namespace SilksongMobileAPI
             for (int i = 0; i < actions.Length; i++)
                 actions[i]?.Invoke();
         }
+
+        private static byte[] _linearByteToSrgb;
+
+        private static byte[] GetLinearByteToSrgbLut()
+        {
+            if (_linearByteToSrgb != null) return _linearByteToSrgb;
+            var lut = new byte[256];
+            for (int i = 0; i < 256; i++)
+            {
+                float lin = i / 255f;
+                float srgb = (lin <= 0.0031308f) ? (lin * 12.92f) : (1.055f * UnityEngine.Mathf.Pow(lin, 5f / 12f) - 0.055f);
+                lut[i] = (byte)UnityEngine.Mathf.RoundToInt(UnityEngine.Mathf.Clamp01(srgb) * 255f);
+            }
+            _linearByteToSrgb = lut;
+            return lut;
+        }
+
+        /// <summary>
+        /// Android IL2CPP-safe replacement for <c>BossKit.Core.GpuCopy.ReadNow(RenderTexture, bool)</c>:
+        /// avoids stripped <c>Texture2D.GetPixelData&lt;ushort&gt;()</c> and <c>RGBAHalf</c> readback issues
+        /// by reading directly into <see cref="UnityEngine.TextureFormat.RGBA32"/> and optionally sRGB-encoding RGB.
+        /// Always releases <paramref name="rt"/> via <see cref="UnityEngine.RenderTexture.ReleaseTemporary"/>.
+        /// </summary>
+        public static UnityEngine.Color32[] GpuCopyReadNow(UnityEngine.RenderTexture rt, bool encode)
+        {
+            if (rt == null) return Array.Empty<UnityEngine.Color32>();
+            UnityEngine.RenderTexture prev = UnityEngine.RenderTexture.active;
+            UnityEngine.Texture2D tex = null;
+            try
+            {
+                int w = rt.width;
+                int h = rt.height;
+                if (w <= 0 || h <= 0) return Array.Empty<UnityEngine.Color32>();
+                UnityEngine.RenderTexture.active = rt;
+                tex = new UnityEngine.Texture2D(w, h, UnityEngine.TextureFormat.RGBA32, false, true);
+                tex.ReadPixels(new UnityEngine.Rect(0f, 0f, (float)w, (float)h), 0, 0, false);
+                var pixels = tex.GetPixels32();
+                if (pixels == null) return Array.Empty<UnityEngine.Color32>();
+                if (encode)
+                {
+                    var lut = GetLinearByteToSrgbLut();
+                    for (int i = 0; i < pixels.Length; i++)
+                    {
+                        var c = pixels[i];
+                        pixels[i] = new UnityEngine.Color32(lut[c.r], lut[c.g], lut[c.b], c.a);
+                    }
+                }
+                return pixels;
+            }
+            finally
+            {
+                UnityEngine.RenderTexture.active = prev;
+                UnityEngine.RenderTexture.ReleaseTemporary(rt);
+                if (tex != null) UnityEngine.Object.Destroy(tex);
+            }
+        }
+
+        /// <summary>
+        /// Android IL2CPP-safe replacement for <c>Texture2D.GetPixelData&lt;ushort&gt;(int).ToArray()</c>,
+        /// using non-generic <see cref="UnityEngine.Texture2D.GetRawTextureData()"/> with a <see cref="UnityEngine.Texture2D.GetPixels()"/> half-float fallback.
+        /// </summary>
+        public static ushort[] GetTexturePixelDataUShortArray(UnityEngine.Texture2D tex, int mipLevel)
+        {
+            if (tex == null) return Array.Empty<ushort>();
+            try
+            {
+                byte[] raw = tex.GetRawTextureData();
+                if (raw != null && raw.Length >= 2)
+                {
+                    int count = raw.Length / 2;
+                    var result = new ushort[count];
+                    Buffer.BlockCopy(raw, 0, result, 0, count * 2);
+                    return result;
+                }
+            }
+            catch { }
+            try
+            {
+                var cols = tex.GetPixels(mipLevel);
+                if (cols != null && cols.Length > 0)
+                {
+                    var result = new ushort[cols.Length * 4];
+                    for (int i = 0, j = 0; i < cols.Length; i++, j += 4)
+                    {
+                        var c = cols[i];
+                        result[j] = UnityEngine.Mathf.FloatToHalf(c.r);
+                        result[j + 1] = UnityEngine.Mathf.FloatToHalf(c.g);
+                        result[j + 2] = UnityEngine.Mathf.FloatToHalf(c.b);
+                        result[j + 3] = UnityEngine.Mathf.FloatToHalf(c.a);
+                    }
+                    return result;
+                }
+            }
+            catch { }
+            return Array.Empty<ushort>();
+        }
     }
 
     /// <summary>
