@@ -1,5 +1,11 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.84] - 2026-12-19
+
+### Fixed
+- **`HkSilksongDamageScalingPatch` Android `TypeLoadException` (`SilksongMobileAPIPlugin`)**: Removed the explicit `new[] { ..., typeof(int), ... }` parameter-type array from `[HarmonyPatch(typeof(HeroController), nameof(HeroController.TakeDamage))]`, which caused Unity Android's `GetCustomAttributes` to throw `TypeLoadException: Could not load type 'System.Int32' from assembly 'netstandard, Version=2.1.0.0'` (`HarmonyBridge` L313/L325) and skip installing the `TakeDamage` hook. `HeroController.TakeDamage` has only one overload, so omitting the `Type[]` argument installs the hook cleanly.
+- **Mentor Vespa Preload Diagnostics (`AssetHelperBridge`)**: Promoted the two one-time `[MentorVespaBridge]` Shelf and Borrow preload summary lines from `LogDiagnosticInfo` to `LogDiagnosticAlways` so Vespa asset preload status is always visible in `LogOutput.log`.
+
 ## [v2.9.8.83] - 2026-12-19
 
 ### Added

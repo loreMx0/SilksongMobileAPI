@@ -5225,7 +5225,7 @@ namespace SilksongMobileAPI
                                 SetAllRepackersExtracting(false, null);
                             }
                         }
-                        SilksongMobileAPIPlugin.LogDiagnosticInfo($"[MentorVespaBridge] Cloned {clonedTotal} Shelf object(s) across {roomOrder.Count} room(s) onto Vespa Shelf.");
+                        SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Cloned {clonedTotal} Shelf object(s) across {roomOrder.Count} room(s) onto Vespa Shelf.");
                     }
                 }
 
@@ -5379,7 +5379,7 @@ namespace SilksongMobileAPI
                 }
             }
 
-            SilksongMobileAPIPlugin.LogDiagnosticInfo($"[MentorVespaBridge] Preloaded {resolvedWants}/{totalWants} Mentor Vespa Borrow wants & {toOpenLocs.Count} Android bundle(s).");
+            SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Preloaded {resolvedWants}/{totalWants} Mentor Vespa Borrow wants & {toOpenLocs.Count} Android bundle(s).");
         }
 
         /// <summary>
