@@ -14360,6 +14360,28 @@ namespace SilksongMobileAPI
             }
         }
 
+        internal static volatile bool IsActiveSceneHk;
+
+        private static bool RefreshActiveSceneHkFlag()
+        {
+            try
+            {
+                int count = SceneManager.sceneCount;
+                for (int i = 0; i < count; i++)
+                {
+                    Scene s = SceneManager.GetSceneAt(i);
+                    if (s.isLoaded && IsHkCoreSceneKey(s.name, out _))
+                    {
+                        IsActiveSceneHk = true;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            IsActiveSceneHk = false;
+            return false;
+        }
+
         /// <summary>Returns true when HkCore's infinite/free tool refill mode is active in Godhome.</summary>
         private static bool IsHkToolRefillsActive()
         {
@@ -15856,12 +15878,14 @@ namespace SilksongMobileAPI
                 SilksongMobileAPIPlugin.LogDiagnosticWarn($"[HkCoreWaterGuard] Hook install warning: {ex.Message}");
             }
             CaptureNativeAndroidShaders();
+            RefreshActiveSceneHkFlag();
             SceneManager.sceneLoaded += (Scene loaded, LoadSceneMode mode) =>
             {
                 try
                 {
                     if (IsHkCoreSceneKey(loaded.name, out _))
                     {
+                        IsActiveSceneHk = true;
                         var pd = PlayerData.instance;
                         if (pd != null && pd.unlockedBossScenes == null)
                             pd.unlockedBossScenes = new List<string>();
@@ -15874,6 +15898,10 @@ namespace SilksongMobileAPI
                         if (SilksongMobileAPIPlugin.Instance != null)
                             SilksongMobileAPIPlugin.Instance.StartCoroutine(CoRestoreHkSceneHornetAndAudio(loaded.name, audioToken));
                     }
+                    else if (mode == LoadSceneMode.Single)
+                    {
+                        RefreshActiveSceneHkFlag();
+                    }
                     EnsureHkCoreToolsUnlockedInPlayerData();
                 }
                 catch { }
@@ -15882,7 +15910,7 @@ namespace SilksongMobileAPI
             {
                 try
                 {
-                    if (IsHkCoreSceneKey(unloaded.name, out _) && !IsHkCoreSceneKey(SceneManager.GetActiveScene().name, out _))
+                    if (IsHkCoreSceneKey(unloaded.name, out _) && !RefreshActiveSceneHkFlag())
                     {
                         _hkDownscaleToken++;
                         _hkAudioRestoreToken++;
@@ -15895,6 +15923,10 @@ namespace SilksongMobileAPI
                 try
                 {
                     bool nextIsHk = IsHkCoreSceneKey(next.name, out _);
+                    if (!nextIsHk)
+                        nextIsHk = RefreshActiveSceneHkFlag();
+                    else
+                        IsActiveSceneHk = true;
                     if (nextIsHk)
                     {
                         int targetMip = IsHkLowRamActive() ? 2 : 1;

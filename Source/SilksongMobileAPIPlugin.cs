@@ -80,6 +80,7 @@ namespace SilksongMobileAPI
         public static ConfigEntry<bool> CfgPantheonLowMemoryCleanup { get; private set; }
         public static ConfigEntry<bool> CfgUnloadFinishedHkBosses { get; private set; }
         public static ConfigEntry<bool> CfgHkLowRamMode { get; private set; }
+        public static ConfigEntry<bool> CfgHkSilksongDamageScaling { get; private set; }
         public static ConfigEntry<bool> CfgEnableThirdAcolyteBridge { get; private set; }
         public static ConfigEntry<bool> CfgEnableMentorVespaBridge { get; private set; }
 
@@ -674,6 +675,8 @@ namespace SilksongMobileAPI
                     "Unload finished HK1 boss scenes and AssetBundles (Unload(true)) + Resources.UnloadUnusedAssets() after the next boss finishes loading.");
                 CfgHkLowRamMode = Config.Bind("BossFixes", "HkLowRamMode", true,
                     "Enable aggressive HK1 low-RAM mode (default: true; mipmapLimit=2, 512px boss / 256px arena caps, pre-load stale bundle & unused asset purge). Also auto-activates on devices with <= 4096 MB RAM.");
+                CfgHkSilksongDamageScaling = Config.Bind("BossFixes", "HkSilksongDamageScaling", true,
+                    "Scale HK1/Godhome boss & enemy damage to fit Silksong (1->2, 2->3) while keeping spikes, pits, and falling hazards at 1. Does not affect vanilla Silksong bosses.");
                 CfgEnableThirdAcolyteBridge = Config.Bind("BossFixes", "EnableThirdAcolyteBridge", true,
                     "Enable Android loading-screen preloading (Song Reed Grand shelf + Borrow bundles) and O(1) cache bridge for Kiahah-ThirdAcolyte.");
                 CfgEnableMentorVespaBridge = Config.Bind("BossFixes", "EnableMentorVespaBridge", true,
@@ -2429,7 +2432,7 @@ namespace SilksongMobileAPI
             iImg.color = PondUiTheme.Paper;
             iImg.raycastTarget = false;
 
-            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.82)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
+            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.83)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
             hdrTitle.gameObject.name = "ConsoleHeaderTitle";
 
             CreateUGuiButton(_uGuiModConsolePanelGo.transform, "ThemeToggleBtn", PondUiTheme.IsDarkMode ? "Theme: Dark" : "Theme: Light", new Vector2(455f, 392f), new Vector2(170f, 44f), PondUiTheme.Pill, PondUiTheme.Ink, 16, () =>
@@ -4595,7 +4598,7 @@ namespace SilksongMobileAPI
             {
                 LogDiagnosticWarn($"[Profile] Startup profile init notice: {exProf.Message}");
             }
-            LogDiagnosticInfo($"IRIS v2.9.8.82 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
+            LogDiagnosticInfo($"IRIS v2.9.8.83 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
             AssetHelperBridge.SyncPaleAutomatonParryFreezeSetting();
             if (CfgEnableRemoteUpdateCheck?.Value ?? true)
             {
@@ -5336,7 +5339,7 @@ namespace SilksongMobileAPI
 
                 _panelRect.x = Mathf.Clamp(_panelRect.x, 16f, Mathf.Max(16f, vWidth - _panelRect.width - 16f));
                 _panelRect.y = Mathf.Clamp(_panelRect.y, 16f, Mathf.Max(16f, vHeight - _panelRect.height - 16f));
-                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.82)", _styleWindow);
+                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.83)", _styleWindow);
             }
             catch (System.Exception __apiEx_46) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L2463", __apiEx_46); }
             finally
@@ -6802,7 +6805,7 @@ namespace SilksongMobileAPI
             var topStrip = CreatePanel(rootRect, "TopLetterboxStrip", new Vector2(0f, 504f), new Vector2(1920f, 72f), colStripBg).rectTransform;
             CreatePanel(topStrip, "TopStripBorder", new Vector2(0f, -36f), new Vector2(1920f, 1.5f), colBorder);
 
-            // Left Pond Coral Dot + "IRIS v2.9.8.82"
+            // Left Pond Coral Dot + "IRIS v2.9.8.83"
             var topDot = CreatePanel(topStrip, "TopSquareDot", new Vector2(-896f, 0f), new Vector2(12f, 12f), colCoral);
             if (dotSprite != null) topDot.sprite = dotSprite;
             _topVersionTextComp = CreateLabel(
@@ -6810,7 +6813,7 @@ namespace SilksongMobileAPI
                 "TopVersionLabel",
                 new Vector2(-420f, 0f),
                 new Vector2(920f, 40f),
-                "IRIS v2.9.8.82",
+                "IRIS v2.9.8.83",
                 20,
                 FontStyle.Bold,
                 colPrimary,
@@ -6894,7 +6897,7 @@ namespace SilksongMobileAPI
                 "BottomStepBadgeText",
                 Vector2.zero,
                 new Vector2(176f, 32f),
-                "IRIS v2.9.8.82",
+                "IRIS v2.9.8.83",
                 15,
                 FontStyle.Bold,
                 colPrimary,
@@ -6999,7 +7002,7 @@ namespace SilksongMobileAPI
                 "DisclaimerFooterLeft",
                 new Vector2(-420f, -328f),
                 new Vector2(680f, 36f),
-                "IRIS v2.9.8.82  //  PC MOD COMPATIBILITY LAYER",
+                "IRIS v2.9.8.83  //  PC MOD COMPATIBILITY LAYER",
                 17,
                 FontStyle.Bold,
                 colMuted,
@@ -7209,7 +7212,7 @@ namespace SilksongMobileAPI
                 _showingDisclaimer = false;
                 _watchdogElapsed = 0f;
             }
-            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.82)...");
+            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.83)...");
             TrySetBackgroundLoadingPriority(ThreadPriority.High);
             yield return null;
 
@@ -7341,6 +7344,69 @@ namespace SilksongMobileAPI
             {
                 SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "UIManagerModListHook.Prefix", ex);
                 return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Scales Hollow Knight (HkCore/Godhome) boss and enemy contact/attack damage to match Silksong's
+    /// damage economy (Attuned: 1 -> 2 masks, 2 -> 3 masks; Ascended: 2x via TakeDamage -> 4 / 6 masks)
+    /// while leaving environmental hazards (spikes, pits, falling into empty space, acid, coal, sink,
+    /// respawn pits) and all vanilla Silksong scenes untouched.
+    /// </summary>
+    [HarmonyPatch(
+        typeof(HeroController),
+        nameof(HeroController.TakeDamage),
+        new[]
+        {
+            typeof(GameObject),
+            typeof(GlobalEnums.CollisionSide),
+            typeof(int),
+            typeof(GlobalEnums.HazardType),
+            typeof(GlobalEnums.DamagePropertyFlags)
+        })]
+    public static class HkSilksongDamageScalingPatch
+    {
+        private const GlobalEnums.DamagePropertyFlags ExcludedDamageFlags =
+            GlobalEnums.DamagePropertyFlags.Self
+            | GlobalEnums.DamagePropertyFlags.Acid
+            | GlobalEnums.DamagePropertyFlags.SilkAcid
+            | GlobalEnums.DamagePropertyFlags.NonLethal
+            | GlobalEnums.DamagePropertyFlags.MidChain;
+
+        public static void Prefix(ref int damageAmount, GlobalEnums.HazardType hazardType, GlobalEnums.DamagePropertyFlags damagePropertyFlags)
+        {
+            try
+            {
+                // Single volatile bool fast-exit for all vanilla Silksong scenes and bosses.
+                if (!AssetHelperBridge.IsActiveSceneHk)
+                    return;
+
+                if (damageAmount <= 0 || damageAmount > 2)
+                    return;
+
+                var cfg = SilksongMobileAPIPlugin.CfgHkSilksongDamageScaling;
+                if (cfg == null || !cfg.Value)
+                    return;
+
+                // Never inflate self-damage, acid, non-lethal, or mid-chain multi-hit ticks.
+                if ((damagePropertyFlags & ExcludedDamageFlags) != 0)
+                    return;
+
+                // Only scale enemy/boss attacks (ENEMY, NON_HAZARD, EXPLOSION).
+                // Keep spikes, pits/falling into empty space, acid, coal, sink, respawn pit, etc. at their original damage.
+                if (hazardType != GlobalEnums.HazardType.ENEMY
+                    && hazardType != GlobalEnums.HazardType.NON_HAZARD
+                    && hazardType != GlobalEnums.HazardType.EXPLOSION)
+                {
+                    return;
+                }
+
+                damageAmount = damageAmount == 1 ? 2 : 3;
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "HkSilksongDamageScalingPatch.Prefix", ex);
             }
         }
     }

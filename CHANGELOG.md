@@ -1,5 +1,10 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.83] - 2026-12-19
+
+### Added
+- **HK-Only Silksong Damage Scaling (`SilksongMobileAPIPlugin`, `AssetHelperBridge`)**: Added `HkSilksongDamageScalingPatch` (Harmony Prefix on 5-param `HeroController.TakeDamage`) with config toggle `[BossFixes] HkSilksongDamageScaling` (default `true`). Strictly gated to active Hollow Knight (`HkCore` / Godhome) scenes via `AssetHelperBridge.IsActiveSceneHk` (single volatile bool fast-exit on all vanilla Silksong scenes/bosses). Scales HK enemy/boss hits (`ENEMY`, `NON_HAZARD`, `EXPLOSION`) from `1 -> 2` masks and `2 -> 3` masks (Attuned `2/3`, Ascended `4/6` via `TakeDamage`'s `BossLevel == 1` multiplier, Radiant unchanged) while excluding `Self`/`Acid`/`SilkAcid`/`NonLethal`/`MidChain` flags and keeping environmental hazards (spikes, pits/falling into empty space, acid, coal, sink, respawn pits) at their original 1-mask damage.
+
 ## [v2.9.8.82] - 2026-12-19
 
 ### Changed
