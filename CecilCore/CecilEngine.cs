@@ -127,7 +127,7 @@ namespace SilksongMobileAPI.CecilCore
 
         // Explicit per-build cache folder tag (HybridCLR Assembly.Load(byte[]) returns Guid.Empty for ModuleVersionId,
         // which previously froze the folder at .cecil_cache_00000000 and served stale pre-rewrite mod DLLs across updates).
-        private const string CacheVersionTag = "v29900";
+        private const string CacheVersionTag = "v29902";
         private static readonly string CacheFolderName = ".cecil_cache_" + CacheVersionTag;
 
         /// <summary>
@@ -2955,13 +2955,14 @@ namespace SilksongMobileAPI.CecilCore
 
                     var il = md.Body.GetILProcessor();
                     var instrs = md.Body.Instructions;
-                    bool isVespaN41Trail = td.FullName == "Vespa.Boss.Moves.NeedleConduction/N41Look" && md.Name == "Trail";
+                    bool isVespaN41Trail = td.FullName == "Vespa.Boss.Moves.NeedleConduction/Needle41" && md.Name == "Trail";
 
                     for (int i = 0; i < instrs.Count; i++)
                     {
                         if (isVespaN41Trail && instrs[i].OpCode == OpCodes.Ldc_R4 && instrs[i].Operand is float trailRate && Math.Abs(trailRate - 90f) < 0.01f)
                         {
-                            instrs[i].Operand = 12f;
+                            instrs[i].Operand = 10f;
+                            LogInfo("[CecilEngine] Throttled Vespa Needle41::Trail spawn rate (90f -> 10f).");
                             count++;
                             continue;
                         }
@@ -3208,6 +3209,54 @@ namespace SilksongMobileAPI.CecilCore
                             {
                                 ins.OpCode = OpCodes.Call;
                                 ins.Operand = mod.ImportReference(profMi);
+                                count++;
+                                continue;
+                            }
+                        }
+                        // 9q. Vespa.Boss.Restrict::HudMasks() -> scoped HUD Canvas PlayMakerFSM lookup (avoids 133ms full-game FindObjectsByType<PlayMakerFSM>(Include) stall on Bind Conduct activation)
+                        if (ins.OpCode == OpCodes.Call && declFull == "Vespa.Boss.Restrict" && mName == "HudMasks" && mr.Parameters.Count == 0)
+                        {
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var hudMasksMi = bridgeType?.GetMethod("VespaRestrictHudMasksFast", BindingFlags.Static | BindingFlags.Public);
+                            if (hudMasksMi != null)
+                            {
+                                ins.Operand = mod.ImportReference(hudMasksMi);
+                                count++;
+                                continue;
+                            }
+                        }
+                        // 9r. Vespa.Boss.Moves.NeedleConduction/Needle41::Trail(float) -> clamp dt <= 0.05f before call in LateUpdate (prevents 180-GameObject Ghost41 spawn storm on frame hitches)
+                        if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
+                            td.FullName == "Vespa.Boss.Moves.NeedleConduction/Needle41" && md.Name == "LateUpdate" &&
+                            declFull == "Vespa.Boss.Moves.NeedleConduction/Needle41" && mName == "Trail" &&
+                            mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.Single")
+                        {
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var clampMi = bridgeType?.GetMethod("ClampVespaTrailDt", BindingFlags.Static | BindingFlags.Public);
+                            if (clampMi != null)
+                            {
+                                var clampCall = il.Create(OpCodes.Call, mod.ImportReference(clampMi));
+                                il.InsertBefore(ins, clampCall);
+                                i++;
+                                count++;
+                                LogInfo("[CecilEngine] Clamped dt before Vespa Needle41::Trail in LateUpdate.");
+                                continue;
+                            }
+                        }
+                        // 9s. Vespa.Boss.HurtBox::LateUpdate() -> post-Touch lightweight combat hitbox diagnostic (samples first 16 unique frame/facing pairs, ~2ns no-op thereafter)
+                        if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
+                            td.FullName == "Vespa.Boss.HurtBox" && md.Name == "LateUpdate" &&
+                            declFull == "Vespa.Boss.HurtBox" && mName == "Touch" && mr.Parameters.Count == 0)
+                        {
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var probeMi = bridgeType?.GetMethod("ProbeVespaHurtBoxCombat", BindingFlags.Static | BindingFlags.Public);
+                            if (probeMi != null)
+                            {
+                                var pushThis = il.Create(OpCodes.Ldarg_0);
+                                var probeCall = il.Create(OpCodes.Call, mod.ImportReference(probeMi));
+                                il.InsertAfter(ins, pushThis);
+                                il.InsertAfter(pushThis, probeCall);
+                                i += 2;
                                 count++;
                                 continue;
                             }

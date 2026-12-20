@@ -6121,16 +6121,236 @@ namespace SilksongMobileAPI
         private static readonly Dictionary<string, Material> _vespaSceneMatIndex = new Dictionary<string, Material>(StringComparer.Ordinal);
         private static bool _vespaSceneMatIndexBuilt;
 
+        private static readonly List<(PlayMakerFSM fsm, HutongGames.PlayMaker.FsmInt num)> _vespaHudMaskFsms =
+            new List<(PlayMakerFSM, HutongGames.PlayMaker.FsmInt)>(16);
+        private static readonly Dictionary<int, GameObject> _vespaHudMaskResult = new Dictionary<int, GameObject>(16);
+        private static int _vespaHudMaskSceneHandle = int.MinValue;
+
         /// <summary>
         /// Clears per-scene Vespa material lookup caches and flushes any unfinished BindConduct profiler summary
-        /// when a new Single scene loads so newly loaded materials are never permanently negative-cached.
+        /// when a new scene loads so newly loaded materials are never permanently negative-cached.
         /// </summary>
         public static void OnSceneLoadedClearVespaCaches()
         {
             _vespaSprayMatMisses.Clear();
             _vespaSceneMatIndex.Clear();
             _vespaSceneMatIndexBuilt = false;
+            _vespaHudMaskSceneHandle = int.MinValue;
+            _vespaCombatHitboxSamples.Clear();
+            _vespaProbeLastHurtBox = null;
+            _vespaProbeSpr = null;
+            _vespaProbeBox = null;
+            _vespaProbeTouchBox = null;
+            _vespaProbeTouchDh = null;
             FlushVespaBindRunProfile("sceneChange");
+        }
+
+        /// <summary>
+        /// Cecil pass <c>9r</c> guard inserted before <c>Vespa.Boss.Moves.NeedleConduction/Needle41::Trail(float)</c>
+        /// in <c>Needle41::LateUpdate()</c>. Clamps delta time to 50ms so a single frame hitch can never cause
+        /// <c>trailAcc += dt * rate</c> to spawn dozens of <c>Ghost41</c> GameObjects per needle in one frame.
+        /// </summary>
+        public static float ClampVespaTrailDt(float dt)
+        {
+            if (dt > 0.05f) return 0.05f;
+            if (dt < 0f) return 0f;
+            return dt;
+        }
+
+        private static bool _vespaArtTexturesPrewarmed;
+
+        private static int PrewarmVespaArtTextures()
+        {
+            if (_vespaArtTexturesPrewarmed) return 0;
+            _vespaArtTexturesPrewarmed = true;
+            int loaded = 0;
+            try
+            {
+                Type artType = null;
+                var asms = AppDomain.CurrentDomain.GetAssemblies();
+                for (int i = 0; i < asms.Length && artType == null; i++)
+                {
+                    var a = asms[i];
+                    if (a == null) continue;
+                    string an = a.GetName().Name;
+                    if (!string.Equals(an, "Vespa", StringComparison.OrdinalIgnoreCase)) continue;
+                    artType = a.GetType("Vespa.Boss.Art", false);
+                }
+                if (artType == null) return 0;
+                var texMi = artType.GetMethod("Texture", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(string) }, null);
+                if (texMi == null) return 0;
+                var resNames = artType.Assembly.GetManifestResourceNames();
+                const string prefix = "Vespa.art.";
+                const string suffix = ".png";
+                var arg = new object[1];
+                for (int i = 0; i < resNames.Length; i++)
+                {
+                    string rn = resNames[i];
+                    if (rn == null || !rn.StartsWith(prefix, StringComparison.Ordinal) || !rn.EndsWith(suffix, StringComparison.Ordinal))
+                        continue;
+                    string shortName = rn.Substring(prefix.Length, rn.Length - prefix.Length - suffix.Length);
+                    if (string.IsNullOrEmpty(shortName)) continue;
+                    arg[0] = shortName;
+                    try
+                    {
+                        if (texMi.Invoke(null, arg) != null)
+                            loaded++;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return loaded;
+        }
+
+        private static readonly HashSet<string> _vespaCombatHitboxSamples = new HashSet<string>(StringComparer.Ordinal);
+        private static MonoBehaviour _vespaProbeLastHurtBox;
+        private static tk2dBaseSprite _vespaProbeSpr;
+        private static BoxCollider2D _vespaProbeBox;
+        private static BoxCollider2D _vespaProbeTouchBox;
+        private static DamageHero _vespaProbeTouchDh;
+
+        /// <summary>
+        /// Cecil pass <c>9s</c> post-Touch diagnostic on <c>Vespa.Boss.HurtBox::LateUpdate()</c>.
+        /// Logs the first 16 unique (spriteName, facing) combat states with world-space sprite bounds vs
+        /// <c>BoxCollider2D</c> and <c>Body Damager</c> trigger bounds, then becomes a ~2ns no-op.
+        /// </summary>
+        public static void ProbeVespaHurtBoxCombat(MonoBehaviour hurtBox)
+        {
+            if (_vespaCombatHitboxSamples.Count >= 16 || hurtBox == null) return;
+            try
+            {
+                if (!ReferenceEquals(_vespaProbeLastHurtBox, hurtBox))
+                {
+                    _vespaProbeLastHurtBox = hurtBox;
+                    _vespaProbeSpr = hurtBox.GetComponent<tk2dBaseSprite>();
+                    _vespaProbeBox = hurtBox.GetComponent<BoxCollider2D>();
+                    var touchTr = hurtBox.transform.Find("Body Damager");
+                    _vespaProbeTouchBox = touchTr != null ? touchTr.GetComponent<BoxCollider2D>() : null;
+                    _vespaProbeTouchDh = touchTr != null ? touchTr.GetComponent<DamageHero>() : null;
+                }
+                if (_vespaProbeSpr == null) return;
+                var cur = _vespaProbeSpr.CurrentSprite;
+                string curName = cur != null ? cur.name : null;
+                if (string.IsNullOrEmpty(curName)) return;
+
+                var tr = hurtBox.transform;
+                float sx = tr.localScale.x;
+                string key = curName + (sx < 0f ? "|L" : "|R");
+                if (!_vespaCombatHitboxSamples.Add(key)) return;
+
+                Vector3 sprCenterW = (cur.boundsData != null && cur.boundsData.Length >= 2)
+                    ? tr.TransformPoint(cur.boundsData[0])
+                    : tr.position;
+                Vector3 sprSize = (cur.boundsData != null && cur.boundsData.Length >= 2)
+                    ? cur.boundsData[1]
+                    : Vector3.zero;
+                string boxInfo = _vespaProbeBox != null
+                    ? $"off=({_vespaProbeBox.offset.x:F2},{_vespaProbeBox.offset.y:F2}) sz=({_vespaProbeBox.size.x:F2},{_vespaProbeBox.size.y:F2}) wC=({_vespaProbeBox.bounds.center.x:F2},{_vespaProbeBox.bounds.center.y:F2}) en={_vespaProbeBox.enabled}"
+                    : "null";
+                string touchInfo = _vespaProbeTouchBox != null
+                    ? $"off=({_vespaProbeTouchBox.offset.x:F2},{_vespaProbeTouchBox.offset.y:F2}) sz=({_vespaProbeTouchBox.size.x:F2},{_vespaProbeTouchBox.size.y:F2}) wC=({_vespaProbeTouchBox.bounds.center.x:F2},{_vespaProbeTouchBox.bounds.center.y:F2}) en={_vespaProbeTouchBox.enabled} dhEn={(_vespaProbeTouchDh != null && _vespaProbeTouchDh.enabled)}"
+                    : "null";
+                float dx = _vespaProbeTouchBox != null ? (_vespaProbeTouchBox.bounds.center.x - sprCenterW.x) : 0f;
+                float dy = _vespaProbeTouchBox != null ? (_vespaProbeTouchBox.bounds.center.y - sprCenterW.y) : 0f;
+                SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                    $"[MentorVespaBridge] CombatHitbox #{_vespaCombatHitboxSamples.Count} '{curName}' sx={sx:F2} pos=({tr.position.x:F2},{tr.position.y:F2}) sprW=({sprCenterW.x:F2},{sprCenterW.y:F2}) sprSz=({sprSize.x:F2},{sprSize.y:F2}) | box=[{boxInfo}] | touch=[{touchInfo}] | dTouchSpr=({dx:F2},{dy:F2})");
+            }
+            catch { }
+        }
+
+        private static void EnsureVespaSceneMatIndexBuilt()
+        {
+            if (_vespaSceneMatIndexBuilt) return;
+            _vespaSceneMatIndexBuilt = true;
+            try
+            {
+                var allMats = UnityEngine.Resources.FindObjectsOfTypeAll<Material>();
+                if (allMats != null)
+                {
+                    for (int i = 0; i < allMats.Length; i++)
+                    {
+                        var m = allMats[i];
+                        if (m == null) continue;
+                        string mName = m.name;
+                        if (string.IsNullOrEmpty(mName)) continue;
+                        bool isAdditive = m.shader != null && m.shader.name != null &&
+                                          m.shader.name.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!_vespaSceneMatIndex.TryGetValue(mName, out var existing) || existing == null || isAdditive)
+                            _vespaSceneMatIndex[mName] = m;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Cecil pass <c>9q</c> replacement for <c>Vespa.Boss.Restrict::HudMasks()</c>.
+        /// Searches only <see cref="GameCameras.hudCanvasSlideOut"/> (approx. 30 FSMs) instead of scanning all
+        /// ~3,000+ active and inactive <see cref="PlayMakerFSM"/> components across the entire game (~133ms stall on Android),
+        /// with a full fallback only if the HUD canvas yields 0 health_display FSMs.
+        /// </summary>
+        public static Dictionary<int, GameObject> VespaRestrictHudMasksFast()
+        {
+            int handle = SceneManager.GetActiveScene().handle;
+            bool needScan = _vespaHudMaskFsms.Count == 0 || handle != _vespaHudMaskSceneHandle;
+            if (!needScan)
+            {
+                for (int i = 0; i < _vespaHudMaskFsms.Count; i++)
+                {
+                    if (_vespaHudMaskFsms[i].fsm == null)
+                    {
+                        needScan = true;
+                        break;
+                    }
+                }
+            }
+
+            if (needScan)
+            {
+                _vespaHudMaskSceneHandle = handle;
+                _vespaHudMaskFsms.Clear();
+                try
+                {
+                    PlayMakerFSM[] fsms = null;
+                    var hudSlide = GameCameras.instance != null ? GameCameras.instance.hudCanvasSlideOut : null;
+                    if (hudSlide != null)
+                    {
+                        fsms = hudSlide.gameObject.GetComponentsInChildren<PlayMakerFSM>(true);
+                        CollectHealthDisplayFsms(fsms);
+                        if (_vespaHudMaskFsms.Count == 0 && hudSlide.transform.root != null && hudSlide.transform.root != hudSlide.transform)
+                            CollectHealthDisplayFsms(hudSlide.transform.root.GetComponentsInChildren<PlayMakerFSM>(true));
+                    }
+                    if (_vespaHudMaskFsms.Count == 0)
+                    {
+                        CollectHealthDisplayFsms(UnityEngine.Object.FindObjectsByType<PlayMakerFSM>(FindObjectsInactive.Include, FindObjectsSortMode.None));
+                    }
+                }
+                catch { }
+            }
+
+            _vespaHudMaskResult.Clear();
+            for (int i = 0; i < _vespaHudMaskFsms.Count; i++)
+            {
+                var entry = _vespaHudMaskFsms[i];
+                if (entry.fsm != null && entry.fsm.gameObject.activeInHierarchy && entry.num != null && entry.num.Value > 0 && !_vespaHudMaskResult.ContainsKey(entry.num.Value))
+                    _vespaHudMaskResult[entry.num.Value] = entry.fsm.gameObject;
+            }
+            return _vespaHudMaskResult;
+        }
+
+        private static void CollectHealthDisplayFsms(PlayMakerFSM[] fsms)
+        {
+            if (fsms == null) return;
+            for (int i = 0; i < fsms.Length; i++)
+            {
+                var f = fsms[i];
+                if (f == null || !string.Equals(f.FsmName, "health_display", StringComparison.Ordinal))
+                    continue;
+                var numVar = f.FsmVariables != null ? f.FsmVariables.FindFsmInt("Health Number") : null;
+                if (numVar != null)
+                    _vespaHudMaskFsms.Add((f, numVar));
+            }
         }
 
         /// <summary>
@@ -6146,29 +6366,7 @@ namespace SilksongMobileAPI
             if (_vespaSprayMatMisses.Contains(name))
                 return null;
 
-            if (!_vespaSceneMatIndexBuilt)
-            {
-                _vespaSceneMatIndexBuilt = true;
-                try
-                {
-                    var allMats = UnityEngine.Resources.FindObjectsOfTypeAll<Material>();
-                    if (allMats != null)
-                    {
-                        for (int i = 0; i < allMats.Length; i++)
-                        {
-                            var m = allMats[i];
-                            if (m == null) continue;
-                            string mName = m.name;
-                            if (string.IsNullOrEmpty(mName)) continue;
-                            bool isAdditive = m.shader != null && m.shader.name != null &&
-                                              m.shader.name.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0;
-                            if (!_vespaSceneMatIndex.TryGetValue(mName, out var existing) || existing == null || isAdditive)
-                                _vespaSceneMatIndex[mName] = m;
-                        }
-                    }
-                }
-                catch { }
-            }
+            EnsureVespaSceneMatIndexBuilt();
 
             if (_vespaSceneMatIndex.TryGetValue(name, out var found) && found != null)
             {
@@ -6186,6 +6384,7 @@ namespace SilksongMobileAPI
         private static object _vespaBindRunLastObj;
         private static int _vespaBindRunTicks;
         private static int _vespaBindRunSlowTicks;
+        private static int _vespaBindRunMaxTickAt;
         private static double _vespaBindRunMaxTickMs;
         private static double _vespaBindRunTotalMs;
         private static double _vespaBindRunMaxFrameDtMs;
@@ -6196,7 +6395,7 @@ namespace SilksongMobileAPI
             if (_vespaBindRunTicks <= 0 || _vespaBindRunLoggedDone) return;
             _vespaBindRunLoggedDone = true;
             SilksongMobileAPIPlugin.LogDiagnosticAlways(
-                $"[MentorVespaBridge] BindConduct profile ({reason}): ticks={_vespaBindRunTicks}, totalCpu={_vespaBindRunTotalMs:F1}ms, maxTickCpu={_vespaBindRunMaxTickMs:F1}ms, slowTicks(>16ms)={_vespaBindRunSlowTicks}, maxFrameDt={_vespaBindRunMaxFrameDtMs:F1}ms");
+                $"[MentorVespaBridge] BindConduct profile ({reason}): ticks={_vespaBindRunTicks}, totalCpu={_vespaBindRunTotalMs:F1}ms, maxTickCpu={_vespaBindRunMaxTickMs:F1}ms(at#{_vespaBindRunMaxTickAt}), slowTicks(>16ms)={_vespaBindRunSlowTicks}, maxFrameDt={_vespaBindRunMaxFrameDtMs:F1}ms");
         }
 
         /// <summary>
@@ -6223,6 +6422,7 @@ namespace SilksongMobileAPI
                     _vespaBindRunLastObj = bindRun;
                     _vespaBindRunTicks = 0;
                     _vespaBindRunSlowTicks = 0;
+                    _vespaBindRunMaxTickAt = 0;
                     _vespaBindRunMaxTickMs = 0d;
                     _vespaBindRunTotalMs = 0d;
                     _vespaBindRunMaxFrameDtMs = 0d;
@@ -6239,7 +6439,11 @@ namespace SilksongMobileAPI
 
                 _vespaBindRunTicks++;
                 _vespaBindRunTotalMs += elapsedMs;
-                if (elapsedMs > _vespaBindRunMaxTickMs) _vespaBindRunMaxTickMs = elapsedMs;
+                if (elapsedMs > _vespaBindRunMaxTickMs)
+                {
+                    _vespaBindRunMaxTickMs = elapsedMs;
+                    _vespaBindRunMaxTickAt = _vespaBindRunTicks;
+                }
                 if (elapsedMs > 16d) _vespaBindRunSlowTicks++;
 
                 bool isDone = _vespaBindRunDoneProp != null && _vespaBindRunDoneProp.GetValue(bindRun) is bool b && b;
@@ -7036,12 +7240,77 @@ namespace SilksongMobileAPI
                         }
                     }
                 }
+                // Pre-warm Memory_Red material index, HUD mask FSM cache, and Vespa.art PNGs before combat starts so Bind Conduct has 0 scene-wide scans or PNG decodes
+                EnsureVespaSceneMatIndexBuilt();
+                var prewarmedMasks = VespaRestrictHudMasksFast();
+                int artPrewarmed = PrewarmVespaArtTextures();
+                LogVespaHitboxDiagnostic(roots, prewarmedMasks != null ? prewarmedMasks.Count : 0, artPrewarmed);
+
                 SilksongMobileAPIPlugin.FlushAsyncDiagnosticLogs();
             }
             catch (Exception ex)
             {
                 SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Memory_Red staging check warning: {ex.Message}");
             }
+        }
+
+        private static void LogVespaHitboxDiagnostic(GameObject[] roots, int hudMaskCount, int artPrewarmed)
+        {
+            try
+            {
+                GameObject vespaGo = null;
+                if (roots != null)
+                {
+                    for (int i = 0; i < roots.Length && vespaGo == null; i++)
+                    {
+                        var r = roots[i];
+                        if (r == null) continue;
+                        var trs = r.GetComponentsInChildren<Transform>(true);
+                        for (int j = 0; j < trs.Length; j++)
+                        {
+                            if (trs[j] != null && string.Equals(trs[j].name, "Vespa", StringComparison.Ordinal))
+                            {
+                                vespaGo = trs[j].gameObject;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (vespaGo == null)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Memory_Red prewarm: mats={_vespaSceneMatIndex.Count}, hudMasks={hudMaskCount}, artPngs={artPrewarmed}, vespaGo=null");
+                    return;
+                }
+
+                var spr = vespaGo.GetComponent<tk2dBaseSprite>();
+                var box = vespaGo.GetComponent<BoxCollider2D>();
+                var touchTr = vespaGo.transform.Find("Body Damager");
+                var touchBox = touchTr != null ? touchTr.GetComponent<BoxCollider2D>() : null;
+                var touchDh = touchTr != null ? touchTr.GetComponent<DamageHero>() : null;
+                string curName = spr?.CurrentSprite?.name ?? "null";
+                string boundsProbe = "none";
+                if (spr != null && spr.Collection != null && spr.Collection.spriteDefinitions != null)
+                {
+                    var defs = spr.Collection.spriteDefinitions;
+                    string bAntic = "?", bDash5 = "?";
+                    for (int i = 0; i < defs.Length; i++)
+                    {
+                        var d = defs[i];
+                        if (d == null || d.boundsData == null || d.boundsData.Length < 2) continue;
+                        if (d.name == "antic0000")
+                            bAntic = $"c=({d.boundsData[0].x:F2},{d.boundsData[0].y:F2}) s=({d.boundsData[1].x:F2},{d.boundsData[1].y:F2})";
+                        else if (d.name == "attack_dash0005")
+                            bDash5 = $"c=({d.boundsData[0].x:F2},{d.boundsData[0].y:F2}) s=({d.boundsData[1].x:F2},{d.boundsData[1].y:F2})";
+                    }
+                    boundsProbe = $"antic0=[{bAntic}], dash5=[{bDash5}]";
+                }
+                string boxStr = box != null ? $"off=({box.offset.x:F2},{box.offset.y:F2}) sz=({box.size.x:F2},{box.size.y:F2}) en={box.enabled}" : "null";
+                string touchStr = touchBox != null ? $"off=({touchBox.offset.x:F2},{touchBox.offset.y:F2}) sz=({touchBox.size.x:F2},{touchBox.size.y:F2}) en={touchBox.enabled} dmg={(touchDh != null ? touchDh.damageDealt : -1)}" : "null";
+                string scaleStr = $"goScale=({vespaGo.transform.localScale.x:F2},{vespaGo.transform.localScale.y:F2}) sprScale={(spr != null ? $"({spr.scale.x:F2},{spr.scale.y:F2})" : "null")} posY={vespaGo.transform.position.y:F2}";
+                SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                    $"[MentorVespaBridge] Memory_Red prewarm: mats={_vespaSceneMatIndex.Count}, hudMasks={hudMaskCount}, artPngs={artPrewarmed} | HitboxProbe cur='{curName}' {scaleStr} | box=[{boxStr}] | touch=[{touchStr}] | {boundsProbe}");
+            }
+            catch { }
         }
 
         /// <summary>
