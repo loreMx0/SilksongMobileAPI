@@ -115,6 +115,166 @@ namespace SilksongMobileAPI
             }
         }
 
+        private static bool _anyHkSceneLoadedYet;
+        private static readonly Dictionary<int, Texture2D> _blackToAlphaTexCache = new Dictionary<int, Texture2D>();
+
+        /// <summary>
+        /// Refreshes the native Android shader cache when non-HK Silksong gameplay scenes load (strictly before
+        /// any HK scene loads), so additive/screen shaders loaded after Menu_Title are captured cleanly.
+        /// </summary>
+        public static void RefreshNativeAndroidShadersFromSilksongScene(string sceneName)
+        {
+            if (!_nativeShadersCaptured || _anyHkSceneLoadedYet) return;
+            try
+            {
+                List<string> added = null;
+                var loaded = Resources.FindObjectsOfTypeAll<Shader>();
+                if (loaded != null)
+                {
+                    for (int i = 0; i < loaded.Length; i++)
+                    {
+                        var sh = loaded[i];
+                        if (sh == null || !sh.isSupported || string.IsNullOrEmpty(sh.name)) continue;
+                        if (sh.name == "Hidden/InternalErrorShader") continue;
+                        if (!_nativeAndroidShadersByName.ContainsKey(sh.name))
+                        {
+                            _nativeAndroidShadersByName[sh.name] = sh;
+                            if (added == null) added = new List<string>();
+                            added.Add(sh.name);
+                        }
+                    }
+                }
+                for (int i = 0; i < _knownHkBundleShaderNames.Length; i++)
+                {
+                    string name = _knownHkBundleShaderNames[i];
+                    if (_nativeAndroidShadersByName.ContainsKey(name)) continue;
+                    var sh = Shader.Find(name);
+                    if (sh != null && sh.isSupported && sh.name != "Hidden/InternalErrorShader")
+                    {
+                        _nativeAndroidShadersByName[name] = sh;
+                        if (added == null) added = new List<string>();
+                        added.Add(name);
+                    }
+                }
+                if (added != null && added.Count > 0)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] Captured +{added.Count} native Android shader(s) in '{sceneName}' (total={_nativeAndroidShadersByName.Count}): [{string.Join(", ", added)}]");
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[HkCoreShaderGuard] RefreshNativeAndroidShadersFromSilksongScene warning: {ex.Message}");
+            }
+        }
+
+        private static bool IsAdditiveOrScreenShaderName(string shName)
+        {
+            if (string.IsNullOrEmpty(shName)) return false;
+            return shName.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0
+                || shName.IndexOf("Linear Dodge", StringComparison.OrdinalIgnoreCase) >= 0
+                || shName.IndexOf("LinearDodge", StringComparison.OrdinalIgnoreCase) >= 0
+                || shName.IndexOf("Screen", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Converts an opaque-black-background additive/screen particle texture into a transparent alpha-blended
+        /// texture (un-premultiplied luminance-to-alpha) when an additive shader falls back to <c>Sprites/Default</c>
+        /// or <c>UI/Default</c>, eliminating solid black boxes around HK dream/glow particles.
+        /// Cached once per source Texture2D instance ID; returns <c>null</c> if the texture already has transparent corners.
+        /// </summary>
+        private static Texture2D GetOrCreateBlackToAlphaTexture(Texture2D srcTex)
+        {
+            if (srcTex == null) return null;
+            int id = srcTex.GetInstanceID();
+            if (_blackToAlphaTexCache.TryGetValue(id, out var cached))
+                return cached;
+
+            int w = srcTex.width;
+            int h = srcTex.height;
+            if (w < 4 || h < 4 || w > 1024 || h > 1024)
+            {
+                _blackToAlphaTexCache[id] = null;
+                return null;
+            }
+
+            RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            RenderTexture prev = RenderTexture.active;
+            Texture2D dst = null;
+            try
+            {
+                Graphics.Blit(srcTex, rt);
+                RenderTexture.active = rt;
+                dst = new Texture2D(w, h, TextureFormat.RGBA32, false);
+                dst.filterMode = srcTex.filterMode;
+                dst.wrapMode = srcTex.wrapMode;
+                dst.ReadPixels(new Rect(0f, 0f, w, h), 0, 0, false);
+
+                var pixels = dst.GetPixels32();
+                if (pixels == null || pixels.Length != w * h)
+                {
+                    UnityEngine.Object.Destroy(dst);
+                    dst = null;
+                    _blackToAlphaTexCache[id] = null;
+                    return null;
+                }
+
+                // Only convert textures that actually have opaque near-black corners (classic additive particle sprites).
+                int[] cornerIdx = { 0, w - 1, (h - 1) * w, h * w - 1 };
+                for (int c = 0; c < cornerIdx.Length; c++)
+                {
+                    Color32 cp = pixels[cornerIdx[c]];
+                    byte maxC = cp.r > cp.g ? (cp.r > cp.b ? cp.r : cp.b) : (cp.g > cp.b ? cp.g : cp.b);
+                    if (cp.a < 200 || maxC > 24)
+                    {
+                        UnityEngine.Object.Destroy(dst);
+                        dst = null;
+                        _blackToAlphaTexCache[id] = null;
+                        return null;
+                    }
+                }
+
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    Color32 p = pixels[i];
+                    byte maxRgb = p.r > p.g ? (p.r > p.b ? p.r : p.b) : (p.g > p.b ? p.g : p.b);
+                    byte newA = maxRgb < p.a ? maxRgb : p.a;
+                    if (newA == 0)
+                    {
+                        pixels[i] = new Color32(0, 0, 0, 0);
+                    }
+                    else if (newA < p.a)
+                    {
+                        int r = (p.r * 255) / newA;
+                        int g = (p.g * 255) / newA;
+                        int b = (p.b * 255) / newA;
+                        pixels[i] = new Color32(
+                            (byte)(r > 255 ? 255 : r),
+                            (byte)(g > 255 ? 255 : g),
+                            (byte)(b > 255 ? 255 : b),
+                            newA);
+                    }
+                }
+
+                dst.name = srcTex.name + "_add2alpha";
+                dst.SetPixels32(pixels);
+                dst.Apply(false, true);
+                _blackToAlphaTexCache[id] = dst;
+                _blackToAlphaTexCache[dst.GetInstanceID()] = dst;
+                return dst;
+            }
+            catch
+            {
+                if (dst != null) UnityEngine.Object.Destroy(dst);
+                _blackToAlphaTexCache[id] = null;
+                return null;
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                RenderTexture.ReleaseTemporary(rt);
+            }
+        }
+
         private static bool IsKnownPcHkShaderName(string shName)
         {
             if (string.IsNullOrEmpty(shName)) return false;
@@ -262,9 +422,29 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Also include loaded HK prefab/pooled particle/additive materials (e.g. Dream Boss essence burst prefabs
+                // not yet instantiated in scene roots when sceneLoaded runs).
+                var allLoadedMats = Resources.FindObjectsOfTypeAll<Material>();
+                if (allLoadedMats != null)
+                {
+                    for (int i = 0; i < allLoadedMats.Length; i++)
+                    {
+                        var mat = allLoadedMats[i];
+                        if (mat == null || mat == defaultUiMat || mat == defaultCanvasMat) continue;
+                        var sh = mat.shader;
+                        string sn = sh != null ? (sh.name ?? string.Empty).Trim() : string.Empty;
+                        if (string.IsNullOrEmpty(sn)) continue;
+                        if (!IsAdditiveOrScreenShaderName(sn) && sn.IndexOf("Particle", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        if (!IsKnownPcHkShaderName(sn) && sh.isSupported && sn != "Hidden/InternalErrorShader") continue;
+                        if (visitedMatIds.Add(mat.GetInstanceID()))
+                            mats.Add(mat);
+                    }
+                }
+
                 int repaired = 0;
                 int matchedNative = 0;
                 int usedFallback = 0;
+                int blackBoxFixed = 0;
                 List<string> sampleDetails = null;
                 for (int i = 0; i < mats.Count; i++)
                 {
@@ -308,6 +488,20 @@ namespace SilksongMobileAPI
                         if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
                         if (!hadCustomQueue) mat.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
                     }
+                    else if (!isExact && IsAdditiveOrScreenShaderName(shName) && !IsAdditiveOrScreenShaderName(target.name))
+                    {
+                        // Additive/Screen shader fell back to alpha-blended shader (e.g. Sprites/Default).
+                        // Convert opaque-black-background additive textures to luminance-alpha so black boxes vanish.
+                        if (mainTex is Texture2D tex2d && mat.HasProperty("_MainTex"))
+                        {
+                            var alphaTex = GetOrCreateBlackToAlphaTexture(tex2d);
+                            if (alphaTex != null)
+                            {
+                                mat.mainTexture = alphaTex;
+                                blackBoxFixed++;
+                            }
+                        }
+                    }
 
                     repaired++;
                     RepairedShaderCount++;
@@ -324,7 +518,7 @@ namespace SilksongMobileAPI
                     string detailSuffix = sampleDetails != null && sampleDetails.Count > 0
                         ? " | " + string.Join("; ", sampleDetails)
                         : string.Empty;
-                    SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] Scene '{scene.name}': rebound {repaired} material(s) to native Android shaders (exact={matchedNative}, fallback={usedFallback}, captured={_nativeAndroidShadersByName.Count}){detailSuffix}");
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HkCoreShaderGuard] Scene '{scene.name}': rebound {repaired} material(s) to native Android shaders (exact={matchedNative}, fallback={usedFallback}, add2alpha={blackBoxFixed}, captured={_nativeAndroidShadersByName.Count}){detailSuffix}");
                     if (string.Equals(scene.name, "GG_Entrance_Cutscene", StringComparison.OrdinalIgnoreCase) &&
                         SilksongMobileAPIPlugin.Instance != null)
                     {
@@ -16614,8 +16808,14 @@ namespace SilksongMobileAPI
                 (ks.IndexOf("GG_Atrium", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  ks.IndexOf("GG_Workshop", StringComparison.OrdinalIgnoreCase) >= 0))
             {
-                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] Blocked Godhome hub Addressables load '{ks}' during direct-boss bench return.");
-                return false;
+                bool isIntendedHubReturn =
+                    (!string.IsNullOrEmpty(_savedBenchScene) && ks.IndexOf(_savedBenchScene, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (!string.IsNullOrEmpty(_directHkReturnScene) && ks.IndexOf(_directHkReturnScene, StringComparison.OrdinalIgnoreCase) >= 0);
+                if (!isIntendedHubReturn)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] Blocked Godhome hub Addressables load '{ks}' during direct-boss bench return.");
+                    return false;
+                }
             }
             try
             {
@@ -17823,6 +18023,7 @@ namespace SilksongMobileAPI
                 {
                     if (IsHkCoreSceneKey(loaded.name, out _))
                     {
+                        _anyHkSceneLoadedYet = true;
                         IsActiveSceneHk = true;
                         var pd = PlayerData.instance;
                         if (pd != null && pd.unlockedBossScenes == null)
@@ -17839,6 +18040,7 @@ namespace SilksongMobileAPI
                     else if (mode == LoadSceneMode.Single)
                     {
                         RefreshActiveSceneHkFlag();
+                        RefreshNativeAndroidShadersFromSilksongScene(loaded.name);
                     }
                     EnsureHkCoreToolsUnlockedInPlayerData();
                 }
@@ -18662,20 +18864,23 @@ namespace SilksongMobileAPI
                     return true;
                 }
 
-                // Journal-launched direct HK fight -> return to recent Silksong bench (only when fought through journal!)
+                // Journal-launched direct HK fight -> return to recent bench (only when fought through journal!)
                 if (_directHkSessionActive)
                 {
                     RestoreSavedBenchToPlayerData();
                     RestoreDirectHkBindings();
-                // Ensure statue fights never inherit a stale direct-journal session flag
+                    // Ensure statue fights never inherit a stale direct-journal session flag
                     _directHkSessionActive = false;
                     _activePantheonScenes = null;
                     _activePantheonIndex = -1;
-                    _directHkBenchReturnUntilRealtime = Time.realtimeSinceStartup + 8f;
+                    bool returningToGodhomeHub = IsGodhomeHubScene(_savedBenchScene) || IsGodhomeHubScene(_directHkReturnScene);
+                    _directHkBenchReturnUntilRealtime = returningToGodhomeHub ? 0f : (Time.realtimeSinceStartup + 8f);
+                    if (returningToGodhomeHub)
+                        EnsureHkCoreAddressablesSceneBridgeRegistered();
                     if (__instance != null) __instance.RespawningHero = true;
                     if (SilksongMobileAPIPlugin.Instance != null && !string.IsNullOrEmpty(_savedBenchScene))
                         SilksongMobileAPIPlugin.Instance.StartCoroutine(EnsureBenchReturnFadeInCoroutine(_savedBenchScene));
-                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] DirectHk ReadyForRespawn -> recent bench '{_savedBenchScene}' (marker='{_savedBenchMarker}').");
+                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] DirectHk ReadyForRespawn -> recent bench '{_savedBenchScene}' (marker='{_savedBenchMarker}', godhomeHub={returningToGodhomeHub}).");
                     return true;
                 }
 
@@ -18851,7 +19056,10 @@ namespace SilksongMobileAPI
                 _directHkSessionActive = false;
                 _activePantheonScenes = null;
                 _activePantheonIndex = -1;
-                _directHkBenchReturnUntilRealtime = Time.realtimeSinceStartup + 8f;
+                bool returningToGodhomeHub = IsGodhomeHubScene(_savedBenchScene) || IsGodhomeHubScene(_directHkReturnScene);
+                _directHkBenchReturnUntilRealtime = returningToGodhomeHub ? 0f : (Time.realtimeSinceStartup + 8f);
+                if (returningToGodhomeHub)
+                    EnsureHkCoreAddressablesSceneBridgeRegistered();
                 RestoreHornetPhysicsAndGravitySafe("return-to-bench", true);
                 var gm = GameManager.instance;
                 if (gm != null)

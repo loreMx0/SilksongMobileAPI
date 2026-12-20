@@ -4562,6 +4562,13 @@ namespace SilksongMobileAPI
                         if (hcStartMi != null && postHcStart != null)
                             RuntimeHybridCLRAdapterBuilder.RegisterOrUpdateHookChain("SilksongMobileAPI.NeedolinGuard", hcStartMi, null, postHcStart, null, HarmonyLib.Priority.Last);
 
+                        // GameMap.SetMapManager is a 1-line setter that IL2CPP arm64 inlines into InventoryMapManager.EnsureGameMapSpawned().
+                        // Hook EnsureGameMapSpawned() so Harmony postfixes targeting GameMap.SetMapManager (e.g. PharloomFishing map pins) always run.
+                        var ensureGameMapMi = typeof(InventoryMapManager).GetMethod("EnsureGameMapSpawned", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                        var postEnsureGameMap = typeof(HarmonyBridge).GetMethod(nameof(InventoryMapManager_EnsureGameMapSpawned_Postfix), BindingFlags.Static | BindingFlags.Public);
+                        if (ensureGameMapMi != null && postEnsureGameMap != null)
+                            RuntimeHybridCLRAdapterBuilder.RegisterOrUpdateHookChain("SilksongMobileAPI.MapPinGuard", ensureGameMapMi, null, postEnsureGameMap, null, HarmonyLib.Priority.Last);
+
                         var regainCtrlMi = typeof(HeroController).GetMethod("RegainControl", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new Type[] { typeof(bool) }, null);
                         var postRegainCtrl = typeof(HarmonyBridge).GetMethod(nameof(HeroController_RegainControl_Postfix), BindingFlags.Static | BindingFlags.Public);
                         if (regainCtrlMi != null && postRegainCtrl != null)
@@ -6691,11 +6698,11 @@ namespace SilksongMobileAPI
                     }
                 }
 
-                // 4. Replay GameMap.SetMapManager & SetupMap so Fishing Spot Pins are created and positioned on the map!
+                // 4. Replay GameMap.SetMapManager postfix & SetupMap so Fishing Spot Pins are created and positioned on the map!
                 var mapMgrs = Resources.FindObjectsOfTypeAll<InventoryMapManager>();
                 if (mapMgrs != null && mapMgrs.Length > 0)
                 {
-                    var gmField = typeof(InventoryMapManager).GetField("gameMap", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    var gmField = _invMapMgrGameMapField ?? (_invMapMgrGameMapField = typeof(InventoryMapManager).GetField("gameMap", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
                     for (int i = 0; i < mapMgrs.Length; i++)
                     {
                         var mm = mapMgrs[i];
@@ -6703,37 +6710,134 @@ namespace SilksongMobileAPI
                         var gMap = (gmField?.GetValue(mm) as GameMap) ?? (GameManager.SilentInstance != null ? GameManager.SilentInstance.gameMap : null);
                         if (gMap != null)
                         {
-                            if (_replayedSingletonMods.Add("PharloomFishing.GameMap." + gMap.GetInstanceID()))
-                            {
-                                try
-                                {
-                                    gMap.SetMapManager(mm);
-                                    gMap.SetupMap(false);
-                                    SilksongMobileAPIPlugin.LogDiagnosticInfo("[HarmonyBridge] Replayed GameMap::SetMapManager & SetupMap for PharloomFishing.");
-                                }
-                                catch (System.Exception __apiEx_111) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "L4313", __apiEx_111); }
-                            }
+                            EnsureGameMapSetMapManagerPostfixesDispatched(gMap, mm);
                         }
                     }
                 }
                 else if (GameManager.SilentInstance != null && GameManager.SilentInstance.gameMap != null)
                 {
                     var gMap = GameManager.SilentInstance.gameMap;
-                    var mmField = typeof(GameMap).GetField("mapManager", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    var mmField = _gameMapManagerField ?? (_gameMapManagerField = typeof(GameMap).GetField("mapManager", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
                     var mm = mmField?.GetValue(gMap) as InventoryMapManager;
-                    if (mm != null && _replayedSingletonMods.Add("PharloomFishing.GameMap." + gMap.GetInstanceID()))
+                    if (mm != null)
                     {
-                        try
-                        {
-                            gMap.SetMapManager(mm);
-                            gMap.SetupMap(false);
-                            SilksongMobileAPIPlugin.LogDiagnosticInfo("[HarmonyBridge] Replayed GameMap::SetMapManager & SetupMap via GameManager.gameMap for PharloomFishing.");
-                        }
-                        catch (System.Exception __apiEx_112) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "L4331", __apiEx_112); }
+                        EnsureGameMapSetMapManagerPostfixesDispatched(gMap, mm);
                     }
                 }
             }
             catch (System.Exception __apiEx_113) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "L4335", __apiEx_113); }
+        }
+
+        private static FieldInfo _invMapMgrGameMapField;
+        private static FieldInfo _gameMapManagerField;
+        private static MethodInfo _gameMapSetMapManagerMethod;
+
+        /// <summary>
+        /// Postfix on <see cref="InventoryMapManager.EnsureGameMapSpawned"/> that dispatches any Harmony
+        /// postfixes targeting <see cref="GameMap.SetMapManager"/>, which IL2CPP arm64 inlines as a 1-line setter.
+        /// </summary>
+        public static void InventoryMapManager_EnsureGameMapSpawned_Postfix(InventoryMapManager __instance)
+        {
+            if (__instance == null) return;
+            try
+            {
+                var gmField = _invMapMgrGameMapField ?? (_invMapMgrGameMapField = typeof(InventoryMapManager).GetField("gameMap", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+                var gMap = (gmField?.GetValue(__instance) as GameMap) ?? (GameManager.SilentInstance != null ? GameManager.SilentInstance.gameMap : null);
+                if (gMap != null)
+                {
+                    EnsureGameMapSetMapManagerPostfixesDispatched(gMap, __instance);
+                }
+            }
+            catch (System.Exception ex)
+            {
+                SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "EnsureGameMapSpawned_Postfix", ex);
+            }
+        }
+
+        /// <summary>
+        /// Dispatches registered Harmony postfixes for <see cref="GameMap.SetMapManager"/> (or falls back to
+        /// <c>PharloomFishing.Patches.GameMap_SetMapManagerPostfix</c>) once per <see cref="GameMap"/> instance,
+        /// avoiding duplicate pin/key creation if <c>SetMapManager</c> already ran natively.
+        /// </summary>
+        public static void EnsureGameMapSetMapManagerPostfixesDispatched(GameMap gMap, InventoryMapManager mm)
+        {
+            if (gMap == null) return;
+            try
+            {
+                var mmField = _gameMapManagerField ?? (_gameMapManagerField = typeof(GameMap).GetField("mapManager", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+                if (mm == null) mm = mmField?.GetValue(gMap) as InventoryMapManager;
+                if (mm == null) return;
+
+                string replayKey = "GameMap.SetMapManager." + gMap.GetInstanceID();
+                if (_replayedSingletonMods.Contains(replayKey)) return;
+
+                var setMmMi = _gameMapSetMapManagerMethod ?? (_gameMapSetMapManagerMethod = typeof(GameMap).GetMethod("SetMapManager", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+                int cid = setMmMi != null ? RuntimeHybridCLRAdapterBuilder.GetChainIdForMethod(setMmMi) : -1;
+                bool hasRegisteredPostfix = cid > 0 && RuntimeHybridCLRAdapterBuilder.ShouldRunPostfix(cid);
+
+                MethodInfo pharloomPostfix = null;
+                if (!hasRegisteredPostfix)
+                {
+                    foreach (var asm in GetCachedLoadedAssemblies())
+                    {
+                        if (asm == null) continue;
+                        string an = asm.GetName().Name ?? "";
+                        if (an.IndexOf("PharloomFishing", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        var patchesType = asm.GetType("PharloomFishing.Patches", false);
+                        if (patchesType != null)
+                        {
+                            pharloomPostfix = patchesType.GetMethod("GameMap_SetMapManagerPostfix", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                            break;
+                        }
+                    }
+                }
+
+                // Nothing patched GameMap.SetMapManager yet (e.g., mod not loaded yet); do not mark replayed so a later replay can run.
+                if (!hasRegisteredPostfix && pharloomPostfix == null) return;
+
+                // Ensure mapManager field is populated before running postfixes
+                if (mmField != null && mmField.GetValue(gMap) == null)
+                    mmField.SetValue(gMap, mm);
+
+                // Guard against double-creation if GameMap.SetMapManager already ran natively
+                bool alreadyHasKey = mm.transform != null && mm.transform.Find("Map Key/Keys/Fishing Spot Key Entry") != null;
+                if (alreadyHasKey)
+                {
+                    _replayedSingletonMods.Add(replayKey);
+                    return;
+                }
+
+                _replayedSingletonMods.Add(replayKey);
+
+                if (hasRegisteredPostfix)
+                {
+                    object dummyRes = null;
+                    RuntimeHybridCLRAdapterBuilder.DispatchPostfix(cid, gMap, new object[] { mm }, ref dummyRes);
+                }
+                else if (pharloomPostfix != null)
+                {
+                    pharloomPostfix.Invoke(null, new object[] { gMap });
+                }
+
+                gMap.SetupMap(false);
+
+                int pinCount = 0;
+                var pins = gMap.GetComponentsInChildren<MapPin>(true);
+                if (pins != null)
+                {
+                    for (int p = 0; p < pins.Length; p++)
+                    {
+                        if (pins[p] != null && pins[p].gameObject != null && pins[p].gameObject.name == "Fishing Spot Pin")
+                            pinCount++;
+                    }
+                }
+                bool hasKeyAfter = mm.transform != null && mm.transform.Find("Map Key/Keys/Fishing Spot Key Entry") != null;
+                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[HarmonyBridge] Dispatched GameMap::SetMapManager postfix via EnsureGameMapSpawned (cid={cid}, pins={pinCount}, hasKey={hasKeyAfter}).");
+            }
+            catch (System.Exception ex)
+            {
+                SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("HarmonyBridge", "EnsureGameMapSetMapManagerPostfixesDispatched", ex);
+            }
         }
 
         /// <summary>Shim for <see cref="Harmony.PatchAll(Type)"/> delegating to <see cref="PatchAllTypeInternal"/>.</summary>

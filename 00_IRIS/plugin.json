@@ -1,14 +1,15 @@
 {
-  "Name": "IRIS v2.9.9.3",
+  "Name": "IRIS v2.9.9.5",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "c9421488d9161d55e4e85698c63c95e77bd5e6bc1f532eef8219f638cb736aa1",
-  "Version": "2.9.9.3",
+  "Sha256": "584855b24adb9cdda27d19775bbbd8e4ec0c021f3e9ae3f642dc918560547145",
+  "Version": "2.9.9.5",
   "Highlights": [
-    "Auto-downloads Android-compatible AssetHelper.dll from GitHub (SHA-256 verified) whenever an installed or hot-loaded PC mod requires Silksong.AssetHelper and it is missing",
-    "Fixed Mentor Vespa Bind Conduct (hexagon) lag death spiral (Needle41::Trail throttle + dt clamp, scoped HudMasks cache, prewarmed material index)",
-    "Added DisableVerboseStackTraces and Unity crash log deduplication for smoother combat and cleaner ModLog.log"
+    "Fixed Pharloom Fishing map pins and Map Key legend not appearing on Android (dispatches inlined GameMap.SetMapManager postfixes from InventoryMapManager.EnsureGameMapSpawned)",
+    "Fixed HK Dream Boss particles rendering as black boxes (captures native Android additive/screen shaders across Silksong scenes + luminance-to-alpha fallback for pooled/scene additive materials)",
+    "Fixed infinite loading screen when dying/exiting a direct HK boss fight while the saved bench is in Godhome (GG_Atrium / GG_Workshop)",
+    "Auto-downloads Android-compatible AssetHelper.dll from GitHub (SHA-256 verified) whenever an installed or hot-loaded PC mod requires Silksong.AssetHelper and it is missing"
   ]
 }
