@@ -4019,7 +4019,7 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.99";
+        public const string CurrentVersionText = "2.9.9.0";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
         private static string AppendCacheBuster(string url)

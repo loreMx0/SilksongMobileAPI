@@ -6118,11 +6118,25 @@ namespace SilksongMobileAPI
 
         private static readonly Dictionary<string, Material> _vespaSprayMatCache = new Dictionary<string, Material>(StringComparer.Ordinal);
         private static readonly HashSet<string> _vespaSprayMatMisses = new HashSet<string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, Material> _vespaSceneMatIndex = new Dictionary<string, Material>(StringComparer.Ordinal);
+        private static bool _vespaSceneMatIndexBuilt;
+
+        /// <summary>
+        /// Clears per-scene Vespa material lookup caches and flushes any unfinished BindConduct profiler summary
+        /// when a new Single scene loads so newly loaded materials are never permanently negative-cached.
+        /// </summary>
+        public static void OnSceneLoadedClearVespaCaches()
+        {
+            _vespaSprayMatMisses.Clear();
+            _vespaSceneMatIndex.Clear();
+            _vespaSceneMatIndexBuilt = false;
+            FlushVespaBindRunProfile("sceneChange");
+        }
 
         /// <summary>
         /// Cecil pass <c>9o</c> replacement for <c>BossKit.Core.Spray::FindMaterial(string)</c>.
-        /// Negative-caches missing materials so <c>Resources.FindObjectsOfTypeAll&lt;Material&gt;()</c>
-        /// is not scanned twice on every <c>vespa.sting.thunk</c> / <c>Embers50</c> spawn during Bind Conduct.
+        /// Uses a single scene-keyed <c>Resources.FindObjectsOfTypeAll&lt;Material&gt;()</c> index plus negative caching
+        /// so missing particle materials never trigger repeated full-engine scans during Bind Conduct.
         /// </summary>
         public static Material VespaSprayFindMaterialFast(string name)
         {
@@ -6132,38 +6146,43 @@ namespace SilksongMobileAPI
             if (_vespaSprayMatMisses.Contains(name))
                 return null;
 
-            Material found = null;
-            try
+            if (!_vespaSceneMatIndexBuilt)
             {
-                var allMats = UnityEngine.Resources.FindObjectsOfTypeAll<Material>();
-                if (allMats != null)
+                _vespaSceneMatIndexBuilt = true;
+                try
                 {
-                    for (int i = 0; i < allMats.Length; i++)
+                    var allMats = UnityEngine.Resources.FindObjectsOfTypeAll<Material>();
+                    if (allMats != null)
                     {
-                        var m = allMats[i];
-                        if (m == null || !string.Equals(m.name, name, StringComparison.Ordinal))
-                            continue;
-                        if (found == null) found = m;
-                        if (m.shader != null && m.shader.name != null &&
-                            m.shader.name.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0)
+                        for (int i = 0; i < allMats.Length; i++)
                         {
-                            found = m;
-                            break;
+                            var m = allMats[i];
+                            if (m == null) continue;
+                            string mName = m.name;
+                            if (string.IsNullOrEmpty(mName)) continue;
+                            bool isAdditive = m.shader != null && m.shader.name != null &&
+                                              m.shader.name.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0;
+                            if (!_vespaSceneMatIndex.TryGetValue(mName, out var existing) || existing == null || isAdditive)
+                                _vespaSceneMatIndex[mName] = m;
                         }
                     }
                 }
+                catch { }
             }
-            catch { }
 
-            if (found != null)
+            if (_vespaSceneMatIndex.TryGetValue(name, out var found) && found != null)
+            {
                 _vespaSprayMatCache[name] = found;
-            else
-                _vespaSprayMatMisses.Add(name);
-            return found;
+                return found;
+            }
+
+            _vespaSprayMatMisses.Add(name);
+            return null;
         }
 
         private static MethodInfo _vespaBindRunTickMethod;
         private static PropertyInfo _vespaBindRunDoneProp;
+        private static readonly object[] _vespaBindRunArg = new object[1];
         private static object _vespaBindRunLastObj;
         private static int _vespaBindRunTicks;
         private static int _vespaBindRunSlowTicks;
@@ -6172,9 +6191,18 @@ namespace SilksongMobileAPI
         private static double _vespaBindRunMaxFrameDtMs;
         private static bool _vespaBindRunLoggedDone;
 
+        private static void FlushVespaBindRunProfile(string reason)
+        {
+            if (_vespaBindRunTicks <= 0 || _vespaBindRunLoggedDone) return;
+            _vespaBindRunLoggedDone = true;
+            SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                $"[MentorVespaBridge] BindConduct profile ({reason}): ticks={_vespaBindRunTicks}, totalCpu={_vespaBindRunTotalMs:F1}ms, maxTickCpu={_vespaBindRunMaxTickMs:F1}ms, slowTicks(>16ms)={_vespaBindRunSlowTicks}, maxFrameDt={_vespaBindRunMaxFrameDtMs:F1}ms");
+        }
+
         /// <summary>
         /// Cecil pass <c>9p</c> lightweight profiler wrapper for <c>Vespa.Boss.Moves.NeedleConduction/BindRun::Tick(float)</c>.
-        /// Logs a single summary line per Bind Conduct cast so we can separate CPU spikes from GPU fill-rate drops.
+        /// Reuses a single argument array (zero per-frame heap allocation) and logs a single summary line per Bind Conduct cast
+        /// on completion, 120-tick checkpoint, replacement, or scene change so CPU spikes can be separated from GPU fill-rate drops.
         /// </summary>
         public static void VespaBindRunTickProfiled(object bindRun, float dt)
         {
@@ -6191,6 +6219,7 @@ namespace SilksongMobileAPI
 
                 if (!ReferenceEquals(_vespaBindRunLastObj, bindRun))
                 {
+                    FlushVespaBindRunProfile("replaced");
                     _vespaBindRunLastObj = bindRun;
                     _vespaBindRunTicks = 0;
                     _vespaBindRunSlowTicks = 0;
@@ -6203,8 +6232,9 @@ namespace SilksongMobileAPI
                 double dtMs = dt * 1000d;
                 if (dtMs > _vespaBindRunMaxFrameDtMs) _vespaBindRunMaxFrameDtMs = dtMs;
 
+                _vespaBindRunArg[0] = dt;
                 long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                _vespaBindRunTickMethod.Invoke(bindRun, new object[] { dt });
+                _vespaBindRunTickMethod.Invoke(bindRun, _vespaBindRunArg);
                 double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000d / System.Diagnostics.Stopwatch.Frequency;
 
                 _vespaBindRunTicks++;
@@ -6213,12 +6243,10 @@ namespace SilksongMobileAPI
                 if (elapsedMs > 16d) _vespaBindRunSlowTicks++;
 
                 bool isDone = _vespaBindRunDoneProp != null && _vespaBindRunDoneProp.GetValue(bindRun) is bool b && b;
-                if (isDone && !_vespaBindRunLoggedDone)
-                {
-                    _vespaBindRunLoggedDone = true;
-                    SilksongMobileAPIPlugin.LogDiagnosticAlways(
-                        $"[MentorVespaBridge] BindConduct profile: ticks={_vespaBindRunTicks}, totalCpu={_vespaBindRunTotalMs:F1}ms, maxTickCpu={_vespaBindRunMaxTickMs:F1}ms, slowTicks(>16ms)={_vespaBindRunSlowTicks}, maxFrameDt={_vespaBindRunMaxFrameDtMs:F1}ms");
-                }
+                if (isDone)
+                    FlushVespaBindRunProfile("done");
+                else if (_vespaBindRunTicks == 120)
+                    FlushVespaBindRunProfile("120ticks");
             }
             catch { }
         }

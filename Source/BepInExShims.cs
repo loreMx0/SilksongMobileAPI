@@ -8151,6 +8151,11 @@ namespace Modding
                 type != UnityEngine.LogType.Assert)
                 return;
             if (string.IsNullOrEmpty(message)) return;
+            // Main-thread Unity errors/exceptions are already captured by SilksongMobileAPIPlugin.OnUnityLogMessageReceived;
+            // skip them here to avoid duplicate string formatting, lock contention, and ModLog.log bloat.
+            int mainTid = SilksongMobileAPI.SilksongMobileAPIPlugin.MainThreadId;
+            if (mainTid > 0 && System.Threading.Thread.CurrentThread.ManagedThreadId == mainTid)
+                return;
             // Suppress high-frequency benign engine/game warnings that otherwise flood ModLog.log.
             if (message.IndexOf("Cannot set the parent of the GameObject", System.StringComparison.Ordinal) >= 0 ||
                 message.IndexOf("Sprite not found attached to tk2dSpriteAnimator", System.StringComparison.Ordinal) >= 0 ||

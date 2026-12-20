@@ -53,6 +53,7 @@ namespace SilksongMobileAPI
     public class SilksongMobileAPIPlugin : BaseUnityPlugin
     {
         public static SilksongMobileAPIPlugin Instance;
+        public static int MainThreadId { get; private set; }
         public static ManualLogSource StaticLogger { get; private set; }
         internal static ManualLogSource Log => Instance != null ? Instance.Logger : StaticLogger;
         public static string DiagnosticLogPath { get; private set; }
@@ -61,6 +62,7 @@ namespace SilksongMobileAPI
         // Config entries for granular feature toggles and full API logging
         public static ConfigEntry<bool> CfgEnableVerboseApiLogging { get; private set; }
         public static ConfigEntry<bool> CfgEnableCombatSpamFilter { get; private set; }
+        public static ConfigEntry<bool> CfgDisableVerboseStackTraces { get; private set; }
         public static ConfigEntry<bool> CfgEnableCircularBubbleButton { get; private set; }
         public static ConfigEntry<bool> CfgDarkMode { get; private set; }
         public static ConfigEntry<bool> CfgEnablePatchworkBubbleBridge { get; private set; }
@@ -632,12 +634,17 @@ namespace SilksongMobileAPI
             }
 
             // Bind API Configuration toggles
+            MainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
             try
             {
                 CfgEnableVerboseApiLogging = Config.Bind("Diagnostics", "EnableVerboseApiLogging", false,
                     "Enable verbose diagnostic logging across SilksongMobileAPI subsystems (off by default for maximum performance; errors/warnings still log).");
                 CfgEnableCombatSpamFilter = Config.Bind("Performance", "SuppressPerFrameCombatLogSpam", true,
                     "Suppress repetitive per-frame combat log spam during boss fights to prevent disk I/O stutters.");
+                CfgDisableVerboseStackTraces = Config.Bind("Performance", "DisableVerboseStackTraces", true,
+                    "Disable Unity stack-trace unwinding on LogType.Log and LogType.Warning to reduce Android IL2CPP CPU/GC overhead (Error/Assert/Exception stack traces are preserved).");
+                CfgDisableVerboseStackTraces.SettingChanged += (_, __) => ApplyStackTraceLogOptimization();
+                ApplyStackTraceLogOptimization();
                 CfgEnableCircularBubbleButton = Config.Bind("UI", "EnableCircularBubbleButton", true,
                     "Register 'PC Mods & Keys' circular button inside the native CircularFloatingWindow mod bubble.");
                 CfgDarkMode = Config.Bind("UI", "DarkMode", true,
@@ -752,6 +759,32 @@ namespace SilksongMobileAPI
         private static bool _checkedFirstPlayableSceneAfterMenu;
         internal static int _postSaveCheckGen;
 
+        private static MethodInfo _setStackTraceLogTypeMethod;
+        private static bool _setStackTraceLogTypeResolved;
+
+        private static void ApplyStackTraceLogOptimization()
+        {
+            try
+            {
+                if (!_setStackTraceLogTypeResolved)
+                {
+                    _setStackTraceLogTypeResolved = true;
+                    _setStackTraceLogTypeMethod = typeof(Application).GetMethod(
+                        "SetStackTraceLogType",
+                        BindingFlags.Static | BindingFlags.Public,
+                        null,
+                        new[] { typeof(LogType), typeof(StackTraceLogType) },
+                        null);
+                }
+                if (_setStackTraceLogTypeMethod == null) return;
+                bool disable = CfgDisableVerboseStackTraces == null || CfgDisableVerboseStackTraces.Value;
+                StackTraceLogType mode = disable ? StackTraceLogType.None : StackTraceLogType.ScriptOnly;
+                _setStackTraceLogTypeMethod.Invoke(null, new object[] { LogType.Log, mode });
+                _setStackTraceLogTypeMethod.Invoke(null, new object[] { LogType.Warning, mode });
+            }
+            catch { }
+        }
+
         private static void OnSceneLoadedNativeMenuWatchdog(Scene scene, LoadSceneMode mode)
         {
             // Initialize Hollow Knight Mobile API CrashReporter & Newtonsoft.Json AOT ContractResolver
@@ -761,8 +794,13 @@ namespace SilksongMobileAPI
                 {
                     PlayerData.instance.encounteredSongChevalierBoss = true;
                 }
-                if (mode == LoadSceneMode.Single) IrisRemoteUpdater.OnSceneLoadedForToast(scene.name);
+                if (mode == LoadSceneMode.Single)
+                {
+                    IrisRemoteUpdater.OnSceneLoadedForToast(scene.name);
+                }
                 bool repackerBusy = AssetHelperBridge.IsExtractingPharloomsGloryScene || AssetHelperBridge.IsAnyRepackerBusy();
+                if (!repackerBusy)
+                    AssetHelperBridge.OnSceneLoadedClearVespaCaches();
                 LogDiagnosticInfo($"[SceneBreadcrumb] SceneLoaded: '{scene.name}' (mode={mode}, activeScene='{SceneManager.GetActiveScene().name}', repackerExtracting={repackerBusy})");
                 if (repackerBusy && !AssetHelperBridge.IsExtractingPharloomsGloryScene && mode == LoadSceneMode.Additive)
                 {
@@ -2449,7 +2487,7 @@ namespace SilksongMobileAPI
             iImg.color = PondUiTheme.Paper;
             iImg.raycastTarget = false;
 
-            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.99)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
+            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.9.0)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
             hdrTitle.gameObject.name = "ConsoleHeaderTitle";
 
             CreateUGuiButton(_uGuiModConsolePanelGo.transform, "ThemeToggleBtn", PondUiTheme.IsDarkMode ? "Theme: Dark" : "Theme: Light", new Vector2(455f, 392f), new Vector2(170f, 44f), PondUiTheme.Pill, PondUiTheme.Ink, 16, () =>
@@ -4616,7 +4654,7 @@ namespace SilksongMobileAPI
             {
                 LogDiagnosticWarn($"[Profile] Startup profile init notice: {exProf.Message}");
             }
-            LogDiagnosticInfo($"IRIS v2.9.8.99 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
+            LogDiagnosticInfo($"IRIS v2.9.9.0 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
             AssetHelperBridge.SyncPaleAutomatonParryFreezeSetting();
             if (CfgEnableRemoteUpdateCheck?.Value ?? true)
             {
@@ -5357,7 +5395,7 @@ namespace SilksongMobileAPI
 
                 _panelRect.x = Mathf.Clamp(_panelRect.x, 16f, Mathf.Max(16f, vWidth - _panelRect.width - 16f));
                 _panelRect.y = Mathf.Clamp(_panelRect.y, 16f, Mathf.Max(16f, vHeight - _panelRect.height - 16f));
-                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.8.99)", _styleWindow);
+                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.9.0)", _styleWindow);
             }
             catch (System.Exception __apiEx_46) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L2463", __apiEx_46); }
             finally
@@ -6347,6 +6385,7 @@ namespace SilksongMobileAPI
         // Guard flag and entry counter for Unity Application.logMessageReceived capture
         private static bool _crashHooksInstalled;
         private static int _unityErrorLogCount;
+        private static readonly Dictionary<string, int> _unityErrorCountByCondition = new Dictionary<string, int>(StringComparer.Ordinal);
 
         /// <summary>Subscribes once to Unity's <see cref="Application.logMessageReceived"/> callback to capture engine errors and exceptions.</summary>
         public static void InstallCrashAndLogcatCapture()
@@ -6383,12 +6422,30 @@ namespace SilksongMobileAPI
                 condition.IndexOf("NullReferenceException", StringComparison.Ordinal) >= 0)
                 return;
 
+            // Deduplicate identical repeated Unity errors/exceptions so spam does not saturate ModLog.log or wake the disk writer every frame
+            bool dedup = CfgEnableCombatSpamFilter == null || CfgEnableCombatSpamFilter.Value;
+            int condHits = 1;
+            if (dedup)
+            {
+                string condKey = ((int)type).ToString() + ":" + (condition.Length > 180 ? condition.Substring(0, 180) : condition);
+                lock (_unityErrorCountByCondition)
+                {
+                    _unityErrorCountByCondition.TryGetValue(condKey, out condHits);
+                    condHits++;
+                    if (_unityErrorCountByCondition.Count < 256 || _unityErrorCountByCondition.ContainsKey(condKey))
+                        _unityErrorCountByCondition[condKey] = condHits;
+                }
+                if (condHits > 3)
+                    return;
+            }
+
             int n = System.Threading.Interlocked.Increment(ref _unityErrorLogCount);
             if (n <= 120)
             {
+                string suffix = (dedup && condHits == 3) ? "\n[IRIS] Further identical occurrences of this Unity error will be suppressed." : "";
                 AppendToDiagnosticFile(
                     type == LogType.Exception ? "UNITY_EX" : "UNITY_ERR",
-                    $"{condition}\n{stackTrace}".Trim());
+                    $"{condition}\n{stackTrace}".Trim() + suffix);
             }
         }
 
@@ -6826,7 +6883,7 @@ namespace SilksongMobileAPI
             var topStrip = CreatePanel(rootRect, "TopLetterboxStrip", new Vector2(0f, 504f), new Vector2(1920f, 72f), colStripBg).rectTransform;
             CreatePanel(topStrip, "TopStripBorder", new Vector2(0f, -36f), new Vector2(1920f, 1.5f), colBorder);
 
-            // Left Pond Coral Dot + "IRIS v2.9.8.99"
+            // Left Pond Coral Dot + "IRIS v2.9.9.0"
             var topDot = CreatePanel(topStrip, "TopSquareDot", new Vector2(-896f, 0f), new Vector2(12f, 12f), colCoral);
             if (dotSprite != null) topDot.sprite = dotSprite;
             _topVersionTextComp = CreateLabel(
@@ -6834,7 +6891,7 @@ namespace SilksongMobileAPI
                 "TopVersionLabel",
                 new Vector2(-420f, 0f),
                 new Vector2(920f, 40f),
-                "IRIS v2.9.8.99",
+                "IRIS v2.9.9.0",
                 20,
                 FontStyle.Bold,
                 colPrimary,
@@ -6918,7 +6975,7 @@ namespace SilksongMobileAPI
                 "BottomStepBadgeText",
                 Vector2.zero,
                 new Vector2(176f, 32f),
-                "IRIS v2.9.8.99",
+                "IRIS v2.9.9.0",
                 15,
                 FontStyle.Bold,
                 colPrimary,
@@ -7023,7 +7080,7 @@ namespace SilksongMobileAPI
                 "DisclaimerFooterLeft",
                 new Vector2(-420f, -328f),
                 new Vector2(680f, 36f),
-                "IRIS v2.9.8.99  //  PC MOD COMPATIBILITY LAYER",
+                "IRIS v2.9.9.0  //  PC MOD COMPATIBILITY LAYER",
                 17,
                 FontStyle.Bold,
                 colMuted,
@@ -7233,7 +7290,7 @@ namespace SilksongMobileAPI
                 _showingDisclaimer = false;
                 _watchdogElapsed = 0f;
             }
-            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.8.99)...");
+            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.9.0)...");
             TrySetBackgroundLoadingPriority(ThreadPriority.High);
             yield return null;
 
