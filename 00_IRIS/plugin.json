@@ -1,16 +1,14 @@
 {
-  "Name": "IRIS v2.9.8.84",
+  "Name": "IRIS v2.9.9.3",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "497580cf51730931a31e551e5a9ab52e2bbc6ad4bf70205d9c28653e73fa8cd3",
-  "Version": "2.9.8.84",
+  "Sha256": "c9421488d9161d55e4e85698c63c95e77bd5e6bc1f532eef8219f638cb736aa1",
+  "Version": "2.9.9.3",
   "Highlights": [
-    "Fixed post-cutscene / new-save RuntimeType.CheckValue SIGSEGV by validating patch dispatch arguments with a zero-allocation ReferenceEquals fast path before Method.Invoke",
-    "Improved GG_Entrance_Cutscene additive particle shader fallback (matches native Android additive shaders before falling back to Sprites/Default)",
-    "Fixed Normal & Godseeker new-save SIGSEGV in FieldGetValueSafe/FieldSetValueSafe",
-    "Fixed Install Mods screen staying stuck on the 5 fallback mods (now auto-refreshes when Thunderstore catalog finishes loading)",
-    "Fixed Godseeker mode button missing after v2.9.8.77"
+    "Auto-downloads Android-compatible AssetHelper.dll from GitHub (SHA-256 verified) whenever an installed or hot-loaded PC mod requires Silksong.AssetHelper and it is missing",
+    "Fixed Mentor Vespa Bind Conduct (hexagon) lag death spiral (Needle41::Trail throttle + dt clamp, scoped HudMasks cache, prewarmed material index)",
+    "Added DisableVerboseStackTraces and Unity crash log deduplication for smoother combat and cleaner ModLog.log"
   ]
 }

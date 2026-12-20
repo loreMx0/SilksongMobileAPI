@@ -74,6 +74,8 @@ namespace SilksongMobileAPI
         public static ConfigEntry<bool> CfgClampRebelliousSentinelArena { get; private set; }
         public static ConfigEntry<bool> CfgEnableRemoteUpdateCheck { get; private set; }
         public static ConfigEntry<string> CfgRemoteManifestUrl { get; private set; }
+        public static ConfigEntry<bool> CfgAutoDownloadAssetHelper { get; private set; }
+        public static ConfigEntry<string> CfgAssetHelperDownloadUrl { get; private set; }
         public static ConfigEntry<bool> CfgAllowGodhomeBenchRespawn { get; private set; }
         public static ConfigEntry<bool> CfgEnablePantheonBossSkip { get; private set; }
         public static ConfigEntry<bool> CfgFixPantheonEndSequenceReturn { get; private set; }
@@ -100,6 +102,7 @@ namespace SilksongMobileAPI
         private static readonly List<LoadedModConfigEntryInfo> _discoveredConfigs = new List<LoadedModConfigEntryInfo>();
         private static readonly Dictionary<string, string> _modGuidByFolder = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private static bool _hasScannedAndLoaded;
+        private static bool _waitingForAssetHelperDownload;
         private static string _copyStatusMessage = "";
 
         // Touch UI state for PC Mod Keybinds & Config Menu (Resolution-Independent 1920x1080 Virtual Coordinates)
@@ -690,6 +693,11 @@ namespace SilksongMobileAPI
                 CfgRemoteManifestUrl = Config.Bind("Updates", "RemoteManifestUrl",
                     "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json",
                     "Raw URL to 00_IRIS/plugin.json used to check for remote IRIS updates (IRIS.dll is fetched from the same folder).");
+                CfgAutoDownloadAssetHelper = Config.Bind("Updates", "AutoDownloadAssetHelper", true,
+                    "Automatically download Android-compatible AssetHelper.dll from GitHub if an installed PC mod requires Silksong.AssetHelper and it is missing.");
+                CfgAssetHelperDownloadUrl = Config.Bind("Updates", "AssetHelperDownloadUrl",
+                    DefaultAssetHelperDownloadUrl,
+                    "Direct HTTPS URL to download Android-compatible AssetHelper.dll when a mod requires it.");
 
                 HarmonyBridge.SuppressVerboseCombatLogs = CfgEnableCombatSpamFilter.Value;
                 LogDiagnosticInfo($"[Config] Bound API configs: VerboseLogging={CfgEnableVerboseApiLogging.Value}, CombatSpamFilter={CfgEnableCombatSpamFilter.Value}, CircularBubble={CfgEnableCircularBubbleButton.Value}, PatchworkBubbleBridge={CfgEnablePatchworkBubbleBridge.Value}, JsonAotFix={CfgEnableJsonAotFix.Value}, CrashReporter={CfgEnableCrashReporter.Value}, PaleAutomatonParryFreeze={CfgPaleAutomatonParryFreeze.Value}, AllowGodhomeBenchRespawn={CfgAllowGodhomeBenchRespawn.Value}, PantheonBossSkip={CfgEnablePantheonBossSkip.Value}, FixPantheonEndSeq={CfgFixPantheonEndSequenceReturn.Value}, FixPantheonEntrance={CfgFixPantheonEntranceWhiteScreen.Value}, FixGrimmPhase1={CfgFixGrimmPhase1Stall.Value}, PantheonLowMem={CfgPantheonLowMemoryCleanup.Value}, UnloadFinishedHkBosses={CfgUnloadFinishedHkBosses.Value}, ThirdAcolyteBridge={CfgEnableThirdAcolyteBridge.Value}, MentorVespaBridge={CfgEnableMentorVespaBridge.Value}");
@@ -884,6 +892,14 @@ namespace SilksongMobileAPI
             LogDiagnosticInfo("[Lifecycle] SilksongMobileAPIPlugin.Start() invoked.");
             EnsureFloatingModButtonCreated();
             SetupButtons();
+            if ((CfgAutoDownloadAssetHelper?.Value ?? true) &&
+                !IsAssetHelperInstalledOrLoaded() &&
+                AnyInstalledModRequiresAssetHelper(out string assetHelperRequiringMod))
+            {
+                _waitingForAssetHelperDownload = true;
+                StartCoroutine(CoDownloadAssetHelperAndScan(assetHelperRequiringMod));
+                return;
+            }
             TriggerDeferredScanAndLoad("MonoBehaviour.Start");
             // Register sceneLoaded watchdog to inject NativeModMenu if UIManager was already started
             try
@@ -2487,7 +2503,7 @@ namespace SilksongMobileAPI
             iImg.color = PondUiTheme.Paper;
             iImg.raycastTarget = false;
 
-            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.9.2)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
+            var hdrTitle = CreateUGuiLabel(_uGuiModConsolePanelGo.transform, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.9.3)", new Vector2(-210f, 392f), new Vector2(900f, 44f), 23, PondUiTheme.Ink, TextAnchor.MiddleLeft, false);
             hdrTitle.gameObject.name = "ConsoleHeaderTitle";
 
             CreateUGuiButton(_uGuiModConsolePanelGo.transform, "ThemeToggleBtn", PondUiTheme.IsDarkMode ? "Theme: Dark" : "Theme: Light", new Vector2(455f, 392f), new Vector2(170f, 44f), PondUiTheme.Pill, PondUiTheme.Ink, 16, () =>
@@ -4124,9 +4140,238 @@ namespace SilksongMobileAPI
         }
 
         /// <summary>Executes <see cref="ScanAndLoadPCMods"/> once on first trigger from early boot hooks or Update.</summary>
+        private const string DefaultAssetHelperDownloadUrl =
+            "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/Dependencies/AssetHelper/AssetHelper.dll";
+        private const string DefaultAssetHelperSha256 =
+            "31b2ead539ebffb1e39309ce2890bfeda36ce7fe9ac672662d2fa679d1892b0b";
+        private static readonly byte[] TokenSilksongAssetHelper = Encoding.ASCII.GetBytes("Silksong.AssetHelper");
+        private static readonly byte[] TokenAssetHelperGuid = Encoding.ASCII.GetBytes("org.silksong-modding.assethelper");
+
+        private static bool IsAssetHelperInstalledOrLoaded()
+        {
+            try
+            {
+                foreach (var a in SilksongMobileAPI.HarmonyBridge.GetCachedLoadedAssemblies())
+                {
+                    string n = a?.GetName()?.Name;
+                    if (string.Equals(n, "AssetHelper", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(n, "Silksong.AssetHelper", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                string pluginsRoot = Paths.PluginPath;
+                if (!string.IsNullOrEmpty(pluginsRoot) && Directory.Exists(pluginsRoot))
+                {
+                    if (File.Exists(Path.Combine(pluginsRoot, "AssetHelper.dll")) ||
+                        File.Exists(Path.Combine(pluginsRoot, "Silksong.AssetHelper.dll")))
+                        return true;
+
+                    foreach (var dir in Directory.GetDirectories(pluginsRoot))
+                    {
+                        if (File.Exists(Path.Combine(dir, "disabled.txt"))) continue;
+                        if (File.Exists(Path.Combine(dir, "AssetHelper.dll")) ||
+                            File.Exists(Path.Combine(dir, "Silksong.AssetHelper.dll")))
+                            return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool ContainsAsciiToken(byte[] haystack, byte[] needle)
+        {
+            if (haystack == null || needle == null || needle.Length == 0 || haystack.Length < needle.Length)
+                return false;
+            byte first = needle[0];
+            int limit = haystack.Length - needle.Length;
+            for (int i = 0; i <= limit; i++)
+            {
+                if (haystack[i] != first) continue;
+                int j = 1;
+                while (j < needle.Length && haystack[i + j] == needle[j]) j++;
+                if (j == needle.Length) return true;
+            }
+            return false;
+        }
+
+        private static bool DoesDllFileRequireAssetHelper(string dllPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(dllPath) || !File.Exists(dllPath)) return false;
+                string shortName = Path.GetFileNameWithoutExtension(dllPath);
+                if (string.Equals(shortName, "AssetHelper", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(shortName, "Silksong.AssetHelper", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(shortName, "IRIS", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                var fi = new FileInfo(dllPath);
+                if (fi.Length <= 0 || fi.Length > 32L * 1024L * 1024L) return false;
+                byte[] bytes = File.ReadAllBytes(dllPath);
+                return ContainsAsciiToken(bytes, TokenSilksongAssetHelper) ||
+                       ContainsAsciiToken(bytes, TokenAssetHelperGuid);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool AnyInstalledModRequiresAssetHelper(out string requiringMod)
+        {
+            requiringMod = null;
+            try
+            {
+                var candidates = new List<DiscoveredPcModDll>();
+                string pluginsRoot = Paths.PluginPath;
+                if (!string.IsNullOrEmpty(pluginsRoot) && Directory.Exists(pluginsRoot))
+                    DiscoverCandidatesInRoot(pluginsRoot, isDedicatedPcModsFolder: false, candidates);
+
+                string pcModsRoot = Path.Combine(Paths.BepInExRootPath, "pc_mods");
+                if (Directory.Exists(pcModsRoot))
+                    DiscoverCandidatesInRoot(pcModsRoot, isDedicatedPcModsFolder: true, candidates);
+
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    if (DoesDllFileRequireAssetHelper(candidates[i].DllPath))
+                    {
+                        requiringMod = candidates[i].AsmShortName;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool AnyModInDirectoryRequiresAssetHelper(string modDir, out string requiringMod)
+        {
+            requiringMod = null;
+            try
+            {
+                if (string.IsNullOrEmpty(modDir) || !Directory.Exists(modDir)) return false;
+                foreach (var dll in Directory.GetFiles(modDir, "*.dll", SearchOption.AllDirectories))
+                {
+                    if (DoesDllFileRequireAssetHelper(dll))
+                    {
+                        requiringMod = Path.GetFileNameWithoutExtension(dll);
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static IEnumerator CoDownloadAssetHelperDll(string requiringMod)
+        {
+            string url = (CfgAssetHelperDownloadUrl != null && !string.IsNullOrWhiteSpace(CfgAssetHelperDownloadUrl.Value))
+                ? CfgAssetHelperDownloadUrl.Value.Trim()
+                : DefaultAssetHelperDownloadUrl;
+            LogDiagnosticInfo($"[DependencyAutoFetch] Mod '{requiringMod}' requires AssetHelper and it is missing. Downloading from '{url}'...");
+
+            using (var req = UnityEngine.Networking.UnityWebRequest.Get(url))
+            {
+                req.timeout = 15;
+                yield return req.SendWebRequest();
+
+                if (req.result != UnityEngine.Networking.UnityWebRequest.Result.Success || req.downloadHandler == null)
+                {
+                    LogDiagnosticWarn($"[DependencyAutoFetch] Failed to download AssetHelper.dll ({req.result}: {req.error}). Continuing without it.");
+                    yield break;
+                }
+
+                byte[] data = req.downloadHandler.data;
+                if (data == null || data.Length < 4096 || data[0] != (byte)'M' || data[1] != (byte)'Z')
+                {
+                    LogDiagnosticWarn($"[DependencyAutoFetch] Downloaded AssetHelper payload is invalid (bytes={data?.Length ?? 0}). Skipping install.");
+                    yield break;
+                }
+
+                if (string.Equals(url, DefaultAssetHelperDownloadUrl, StringComparison.OrdinalIgnoreCase))
+                {
+                    string actualSha;
+                    using (var sha = System.Security.Cryptography.SHA256.Create())
+                    {
+                        byte[] hash = sha.ComputeHash(data);
+                        var sb = new StringBuilder(64);
+                        for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                        actualSha = sb.ToString();
+                    }
+                    if (!string.Equals(actualSha, DefaultAssetHelperSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        LogDiagnosticWarn($"[DependencyAutoFetch] AssetHelper.dll SHA-256 mismatch (expected={DefaultAssetHelperSha256}, actual={actualSha}). Skipping install.");
+                        yield break;
+                    }
+                }
+
+                try
+                {
+                    string targetDir = Path.Combine(Paths.PluginPath, "AssetHelper");
+                    Directory.CreateDirectory(targetDir);
+                    string targetPath = Path.Combine(targetDir, "AssetHelper.dll");
+                    string tmpPath = targetPath + ".tmp";
+                    File.WriteAllBytes(tmpPath, data);
+                    if (File.Exists(targetPath)) File.Delete(targetPath);
+                    File.Move(tmpPath, targetPath);
+                    LogDiagnosticInfo($"[DependencyAutoFetch] Installed AssetHelper.dll ({data.Length} bytes) to '{targetPath}'.");
+                }
+                catch (Exception ex)
+                {
+                    LogDiagnosticWarn($"[DependencyAutoFetch] Could not save AssetHelper.dll: {ex.Message}");
+                }
+            }
+        }
+
+        private IEnumerator CoDownloadAssetHelperAndScan(string requiringMod)
+        {
+            try
+            {
+                yield return CoDownloadAssetHelperDll(requiringMod);
+            }
+            finally
+            {
+                _waitingForAssetHelperDownload = false;
+                TriggerDeferredScanAndLoad("AssetHelperAutoDownload");
+                try { InGameModManager.Instance?.ScanInstalledMods(); }
+                catch (System.Exception __apiEx_8) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L671", __apiEx_8); }
+                try
+                {
+                    AssetHelperBridge.InstallUniversalAssetHelperHooks();
+                    AssetHelperBridge.EnsurePharloomsGloryAudioReloaded();
+                    AssetHelperBridge.SyncPharloomsGloryAudioAliases();
+                }
+                catch (System.Exception __apiEx_9) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L678", __apiEx_9); }
+            }
+        }
+
+        private IEnumerator CoDownloadAssetHelperThenHotLoad(string modDir, string requiringMod)
+        {
+            _waitingForAssetHelperDownload = true;
+            try
+            {
+                yield return CoDownloadAssetHelperDll(requiringMod);
+            }
+            finally
+            {
+                _waitingForAssetHelperDownload = false;
+                try
+                {
+                    ScanAndLoadPCMods();
+                    AssetHelperBridge.InstallUniversalAssetHelperHooks();
+                    HarmonyBridge.SyncModLocalizationIntoGame();
+                }
+                catch (Exception ex)
+                {
+                    LogDiagnosticWarn($"[DependencyAutoFetch] Post-download hot-load failed for '{modDir}': {ex.Message}");
+                }
+            }
+        }
+
         public static void TriggerDeferredScanAndLoad(string triggerSource)
         {
             if (_hasScannedAndLoaded) return;
+            if (_waitingForAssetHelperDownload && string.Equals(triggerSource, "MonoBehaviour.Update", StringComparison.Ordinal))
+                return;
             _hasScannedAndLoaded = true;
             try
             {
@@ -4157,6 +4402,14 @@ namespace SilksongMobileAPI
             {
                 if (string.IsNullOrEmpty(modDir) || !Directory.Exists(modDir))
                     return false;
+                if ((CfgAutoDownloadAssetHelper?.Value ?? true) &&
+                    !IsAssetHelperInstalledOrLoaded() &&
+                    AnyModInDirectoryRequiresAssetHelper(modDir, out string reqMod) &&
+                    Instance != null && !_waitingForAssetHelperDownload)
+                {
+                    Instance.StartCoroutine(Instance.CoDownloadAssetHelperThenHotLoad(modDir, reqMod));
+                    return true;
+                }
                 ScanAndLoadPCMods();
                 HarmonyBridge.SyncModLocalizationIntoGame();
                 return true;
@@ -4654,7 +4907,7 @@ namespace SilksongMobileAPI
             {
                 LogDiagnosticWarn($"[Profile] Startup profile init notice: {exProf.Message}");
             }
-            LogDiagnosticInfo($"IRIS v2.9.9.2 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
+            LogDiagnosticInfo($"IRIS v2.9.9.3 scan complete. Loaded PC Mod assemblies: [{string.Join(", ", _loadedModNames)}]");
             AssetHelperBridge.SyncPaleAutomatonParryFreezeSetting();
             if (CfgEnableRemoteUpdateCheck?.Value ?? true)
             {
@@ -5395,7 +5648,7 @@ namespace SilksongMobileAPI
 
                 _panelRect.x = Mathf.Clamp(_panelRect.x, 16f, Mathf.Max(16f, vWidth - _panelRect.width - 16f));
                 _panelRect.y = Mathf.Clamp(_panelRect.y, 16f, Mathf.Max(16f, vHeight - _panelRect.height - 16f));
-                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.9.2)", _styleWindow);
+                _panelRect = GUI.Window(94821, _panelRect, DrawModControlWindow, "IRIS — MOD, KEYBIND & PROFILE CONSOLE (IRIS v2.9.9.3)", _styleWindow);
             }
             catch (System.Exception __apiEx_46) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("SilksongMobileAPIPlugin", "L2463", __apiEx_46); }
             finally
@@ -6883,7 +7136,7 @@ namespace SilksongMobileAPI
             var topStrip = CreatePanel(rootRect, "TopLetterboxStrip", new Vector2(0f, 504f), new Vector2(1920f, 72f), colStripBg).rectTransform;
             CreatePanel(topStrip, "TopStripBorder", new Vector2(0f, -36f), new Vector2(1920f, 1.5f), colBorder);
 
-            // Left Pond Coral Dot + "IRIS v2.9.9.2"
+            // Left Pond Coral Dot + "IRIS v2.9.9.3"
             var topDot = CreatePanel(topStrip, "TopSquareDot", new Vector2(-896f, 0f), new Vector2(12f, 12f), colCoral);
             if (dotSprite != null) topDot.sprite = dotSprite;
             _topVersionTextComp = CreateLabel(
@@ -6891,7 +7144,7 @@ namespace SilksongMobileAPI
                 "TopVersionLabel",
                 new Vector2(-420f, 0f),
                 new Vector2(920f, 40f),
-                "IRIS v2.9.9.2",
+                "IRIS v2.9.9.3",
                 20,
                 FontStyle.Bold,
                 colPrimary,
@@ -6975,7 +7228,7 @@ namespace SilksongMobileAPI
                 "BottomStepBadgeText",
                 Vector2.zero,
                 new Vector2(176f, 32f),
-                "IRIS v2.9.9.2",
+                "IRIS v2.9.9.3",
                 15,
                 FontStyle.Bold,
                 colPrimary,
@@ -7080,7 +7333,7 @@ namespace SilksongMobileAPI
                 "DisclaimerFooterLeft",
                 new Vector2(-420f, -328f),
                 new Vector2(680f, 36f),
-                "IRIS v2.9.9.2  //  PC MOD COMPATIBILITY LAYER",
+                "IRIS v2.9.9.3  //  PC MOD COMPATIBILITY LAYER",
                 17,
                 FontStyle.Bold,
                 colMuted,
@@ -7290,7 +7543,7 @@ namespace SilksongMobileAPI
                 _showingDisclaimer = false;
                 _watchdogElapsed = 0f;
             }
-            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.9.2)...");
+            SilksongMobileAPIPlugin.LogDiagnosticInfo("[FastPreloaderUI] Started Stealth Cinema Ribbon 60 FPS preloading sequence (IRIS v2.9.9.3)...");
             TrySetBackgroundLoadingPriority(ThreadPriority.High);
             yield return null;
 
