@@ -16808,12 +16808,18 @@ namespace SilksongMobileAPI
                 (ks.IndexOf("GG_Atrium", StringComparison.OrdinalIgnoreCase) >= 0 ||
                  ks.IndexOf("GG_Workshop", StringComparison.OrdinalIgnoreCase) >= 0))
             {
+                string ksStem = ks.StartsWith("Scenes/", StringComparison.OrdinalIgnoreCase) ? ks.Substring(7) : ks;
+                if (ksStem.EndsWith(".unity", StringComparison.OrdinalIgnoreCase))
+                    ksStem = ksStem.Substring(0, ksStem.Length - 6);
+                string effectiveReturn = !string.IsNullOrEmpty(_savedBenchScene)
+                    ? _savedBenchScene
+                    : (!string.IsNullOrEmpty(_directHkReturnScene) ? _directHkReturnScene : PlayerData.instance?.respawnScene);
                 bool isIntendedHubReturn =
-                    (!string.IsNullOrEmpty(_savedBenchScene) && ks.IndexOf(_savedBenchScene, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                    (!string.IsNullOrEmpty(_directHkReturnScene) && ks.IndexOf(_directHkReturnScene, StringComparison.OrdinalIgnoreCase) >= 0);
+                    !string.IsNullOrEmpty(effectiveReturn) &&
+                    string.Equals(ksStem, effectiveReturn, StringComparison.OrdinalIgnoreCase);
                 if (!isIntendedHubReturn)
                 {
-                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] Blocked Godhome hub Addressables load '{ks}' during direct-boss bench return.");
+                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] Blocked Godhome hub Addressables load '{ks}' during direct-boss bench return (target='{effectiveReturn}').");
                     return false;
                 }
             }
@@ -18649,6 +18655,24 @@ namespace SilksongMobileAPI
                     _savedBenchType = 0;
                 }
             }
+            else if (IsGodhomeHubScene(curScene))
+            {
+                _directHkReturnScene = curScene;
+                _directHkReturnGate = !string.IsNullOrEmpty(GameManager.instance?.entryGateName) ? GameManager.instance.entryGateName : "left1";
+                if (pd != null && !string.IsNullOrEmpty(pd.respawnScene) &&
+                    (!IsHkCoreSceneKey(pd.respawnScene, out _) || IsGodhomeHubScene(pd.respawnScene)))
+                {
+                    _savedBenchScene = pd.respawnScene;
+                    _savedBenchMarker = pd.respawnMarkerName;
+                    _savedBenchType = pd.respawnType;
+                }
+                else
+                {
+                    _savedBenchScene = curScene;
+                    _savedBenchMarker = "RestBench (1)";
+                    _savedBenchType = 0;
+                }
+            }
         }
 
         /// <summary>Restores the saved Silksong bench respawn point back into PlayerData.</summary>
@@ -18873,14 +18897,17 @@ namespace SilksongMobileAPI
                     _directHkSessionActive = false;
                     _activePantheonScenes = null;
                     _activePantheonIndex = -1;
-                    bool returningToGodhomeHub = IsGodhomeHubScene(_savedBenchScene) || IsGodhomeHubScene(_directHkReturnScene);
+                    string effectiveBenchScene = !string.IsNullOrEmpty(_savedBenchScene)
+                        ? _savedBenchScene
+                        : (pd != null && !string.IsNullOrEmpty(pd.respawnScene) ? pd.respawnScene : _directHkReturnScene);
+                    bool returningToGodhomeHub = IsGodhomeHubScene(effectiveBenchScene);
                     _directHkBenchReturnUntilRealtime = returningToGodhomeHub ? 0f : (Time.realtimeSinceStartup + 8f);
                     if (returningToGodhomeHub)
                         EnsureHkCoreAddressablesSceneBridgeRegistered();
                     if (__instance != null) __instance.RespawningHero = true;
-                    if (SilksongMobileAPIPlugin.Instance != null && !string.IsNullOrEmpty(_savedBenchScene))
-                        SilksongMobileAPIPlugin.Instance.StartCoroutine(EnsureBenchReturnFadeInCoroutine(_savedBenchScene));
-                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] DirectHk ReadyForRespawn -> recent bench '{_savedBenchScene}' (marker='{_savedBenchMarker}', godhomeHub={returningToGodhomeHub}).");
+                    if (SilksongMobileAPIPlugin.Instance != null && !string.IsNullOrEmpty(effectiveBenchScene))
+                        SilksongMobileAPIPlugin.Instance.StartCoroutine(EnsureBenchReturnFadeInCoroutine(effectiveBenchScene));
+                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] DirectHk ReadyForRespawn -> recent bench '{effectiveBenchScene}' (marker='{_savedBenchMarker}', godhomeHub={returningToGodhomeHub}).");
                     return true;
                 }
 
@@ -18998,7 +19025,10 @@ namespace SilksongMobileAPI
                         _directHkSessionActive = false;
                         _activePantheonScenes = null;
                         _activePantheonIndex = -1;
-                        _directHkBenchReturnUntilRealtime = Time.realtimeSinceStartup + 8f;
+                        bool returningToGodhomeHub = IsGodhomeHubScene(targetBenchScene);
+                        _directHkBenchReturnUntilRealtime = returningToGodhomeHub ? 0f : (Time.realtimeSinceStartup + 8f);
+                        if (returningToGodhomeHub)
+                            EnsureHkCoreAddressablesSceneBridgeRegistered();
                         string rScene = targetBenchScene;
                         string rMarker = _savedBenchMarker;
                         try
@@ -19056,7 +19086,10 @@ namespace SilksongMobileAPI
                 _directHkSessionActive = false;
                 _activePantheonScenes = null;
                 _activePantheonIndex = -1;
-                bool returningToGodhomeHub = IsGodhomeHubScene(_savedBenchScene) || IsGodhomeHubScene(_directHkReturnScene);
+                string effectiveBenchScene = !string.IsNullOrEmpty(_savedBenchScene)
+                    ? _savedBenchScene
+                    : (!string.IsNullOrEmpty(PlayerData.instance?.respawnScene) ? PlayerData.instance.respawnScene : _directHkReturnScene);
+                bool returningToGodhomeHub = IsGodhomeHubScene(effectiveBenchScene);
                 _directHkBenchReturnUntilRealtime = returningToGodhomeHub ? 0f : (Time.realtimeSinceStartup + 8f);
                 if (returningToGodhomeHub)
                     EnsureHkCoreAddressablesSceneBridgeRegistered();

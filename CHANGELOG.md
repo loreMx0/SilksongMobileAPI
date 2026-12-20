@@ -1,5 +1,18 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.9.6] - 2026-12-20
+
+### Fixed
+- **Direct HK Boss Death Infinite Loading Screen from Godhome Hub (`Source/AssetHelperBridge.cs`)**:
+  - Updated `CapturePlayerBenchIfOutsideHk()` to also capture `_savedBenchScene` / `_directHkReturnScene` when launching a direct HK boss (e.g. Absolute Radiance, Elder Hu) while standing in a Godhome hub (`GG_Atrium`, `GG_Workshop`, `GG_Atrium_Roof`).
+  - Updated `DirectHk_ReadyForRespawn_Prefix`, `DirectHk_BeginSceneTransition_Prefix`, `ReturnToSavedBenchFromDirectHk`, and `TryInvokeHkCoreLoadScenePrefix` to clear `_directHkBenchReturnUntilRealtime`, ensure the HkCore Addressables scene bridge is registered, and match the normalized scene stem when returning to a Godhome hub bench.
+- **HK Dream Boss Particle Black Boxes (`Source/AssetHelperBridge.cs`)**:
+  - Added `RefreshNativeAndroidShadersFromSilksongScene()` and `Resources.FindObjectsOfTypeAll<Material>()` scanning with a black-to-alpha fallback so HK dream boss particles bind to native Android additive/screen shaders cleanly.
+- **Pharloom Fishing Map Pins (`Source/HarmonyBridge.cs`)**:
+  - Hooked `InventoryMapManager.EnsureGameMapSpawned()` to dispatch `GameMap.SetMapManager` Harmony postfixes (bypassing IL2CPP arm64 inlining of the 1-line setter) and refresh `SetupMap(false)` so fishing spots appear on the map.
+- **Documentation (`README.md`)**:
+  - Removed the resolved Nightmare King Grimm (`GG_Grimm_Nightmare`) intro eyes issue from Known Issues.
+
 ## [v2.9.8.93] - 2026-12-19
 
 ### Removed

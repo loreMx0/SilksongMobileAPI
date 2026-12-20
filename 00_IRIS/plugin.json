@@ -1,11 +1,11 @@
 {
-  "Name": "IRIS v2.9.9.5",
+  "Name": "IRIS v2.9.9.6",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "584855b24adb9cdda27d19775bbbd8e4ec0c021f3e9ae3f642dc918560547145",
-  "Version": "2.9.9.5",
+  "Sha256": "e82b5bc8e61441c5f284de240bb67a88c47e9009fa458dbd0379640d10e8f155",
+  "Version": "2.9.9.6",
   "Highlights": [
     "Fixed Pharloom Fishing map pins and Map Key legend not appearing on Android (dispatches inlined GameMap.SetMapManager postfixes from InventoryMapManager.EnsureGameMapSpawned)",
     "Fixed HK Dream Boss particles rendering as black boxes (captures native Android additive/screen shaders across Silksong scenes + luminance-to-alpha fallback for pooled/scene additive materials)",
