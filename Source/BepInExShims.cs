@@ -129,6 +129,69 @@ namespace SilksongMobileAPI
             }
         }
 
+        private static byte[] _halfToRawByte;
+        private static byte[] _halfToSrgbByte;
+
+        private static float HalfToFloat(ushort h)
+        {
+            int sign = (h >> 15) & 1;
+            int exp = (h >> 10) & 0x1F;
+            int frac = h & 0x3FF;
+            float val = exp switch
+            {
+                31 => (frac == 0) ? float.PositiveInfinity : float.NaN,
+                0 => (float)frac / 16777216f,
+                _ => (1f + (float)frac / 1024f) * UnityEngine.Mathf.Pow(2f, (float)(exp - 15)),
+            };
+            return (sign == 1) ? (0f - val) : val;
+        }
+
+        private static readonly object _halfLutLock = new object();
+
+        private static void EnsureHalfLuts()
+        {
+            if (System.Threading.Volatile.Read(ref _halfToSrgbByte) != null) return;
+            lock (_halfLutLock)
+            {
+                if (_halfToSrgbByte != null) return;
+                var raw = new byte[65536];
+                var srgb = new byte[65536];
+                for (int i = 0; i < 65536; i++)
+                {
+                    float f = HalfToFloat((ushort)i);
+                    float lin = float.IsNaN(f) ? 0f : UnityEngine.Mathf.Clamp01(f);
+                    raw[i] = (byte)UnityEngine.Mathf.RoundToInt(lin * 255f);
+                    float enc = (lin <= 0.0031308f) ? (lin * 12.92f) : (1.055f * UnityEngine.Mathf.Pow(lin, 5f / 12f) - 0.055f);
+                    srgb[i] = (byte)UnityEngine.Mathf.RoundToInt(UnityEngine.Mathf.Clamp01(enc) * 255f);
+                }
+                _halfToRawByte = raw;
+                System.Threading.Volatile.Write(ref _halfToSrgbByte, srgb);
+            }
+        }
+
+        /// <summary>
+        /// Lazy-initialized replacement for <c>BossKit.Core.GpuCopy.ToBytes(ushort[], bool)</c>
+        /// (whose static constructor is stripped by Cecil for startup speed, leaving its LUTs null).
+        /// </summary>
+        public static UnityEngine.Color32[] GpuCopyToBytes(ushort[] halves, bool encode)
+        {
+            if (halves == null || halves.Length < 4) return Array.Empty<UnityEngine.Color32>();
+            EnsureHalfLuts();
+            byte[] rgbLut = encode ? _halfToSrgbByte : _halfToRawByte;
+            byte[] rawLut = _halfToRawByte;
+            int pixelCount = halves.Length / 4;
+            var result = new UnityEngine.Color32[pixelCount];
+            for (int i = 0, j = 0; i < pixelCount; i++, j += 4)
+            {
+                result[i] = new UnityEngine.Color32(
+                    rgbLut[halves[j]],
+                    rgbLut[halves[j + 1]],
+                    rgbLut[halves[j + 2]],
+                    rawLut[halves[j + 3]]);
+            }
+            return result;
+        }
+
         /// <summary>
         /// Android IL2CPP-safe replacement for <c>Texture2D.GetPixelData&lt;ushort&gt;(int).ToArray()</c>,
         /// using non-generic <see cref="UnityEngine.Texture2D.GetRawTextureData()"/> with a <see cref="UnityEngine.Texture2D.GetPixels()"/> half-float fallback.
@@ -4182,9 +4245,11 @@ namespace UnityEngine
     }
 
     /// <summary>
-    /// Stub <see cref="Renderer"/> component shim for <c>UnityEngine.SpriteMask</c> when stripped from the mobile player.
+    /// Stub <see cref="MonoBehaviour"/> component shim for <c>UnityEngine.SpriteMask</c> when stripped from the mobile player.
+    /// Must inherit <see cref="MonoBehaviour"/> (not native <see cref="Renderer"/>) so <c>GameObject.AddComponent&lt;SpriteMask&gt;()</c>
+    /// succeeds on IL2CPP instead of returning null and causing NREs in mods such as Mentor Vespa.
     /// </summary>
-    public sealed class SpriteMask : Renderer
+    public sealed class SpriteMask : MonoBehaviour
     {
         public Sprite sprite { get; set; }
         public float alphaCutoff { get; set; } = 0.5f;

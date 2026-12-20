@@ -127,7 +127,7 @@ namespace SilksongMobileAPI.CecilCore
 
         // Explicit per-build cache folder tag (HybridCLR Assembly.Load(byte[]) returns Guid.Empty for ModuleVersionId,
         // which previously froze the folder at .cecil_cache_00000000 and served stale pre-rewrite mod DLLs across updates).
-        private const string CacheVersionTag = "v29889";
+        private const string CacheVersionTag = "v29900";
         private static readonly string CacheFolderName = ".cecil_cache_" + CacheVersionTag;
 
         /// <summary>
@@ -1088,6 +1088,57 @@ namespace SilksongMobileAPI.CecilCore
 
             foreach (var td in GetAllTypesRecursive(mod.Types).ToArray())
             {
+                // Generic IL2CPP/HybridCLR ARM64 ABI guard:
+                // AOT -> HybridCLR virtual dispatch of methods returning 20-byte non-HFA Nullable<UnityEngine.Color>
+                // (e.g. InventoryItemSelectable.get_CursorColor overridden by PharloomFishing.FishingLogItemBase)
+                // crashes ARM64 IL2CPP when InventoryCursor selects the item. Dropping the override lets the
+                // AOT base implementation (returning null / default cursor glow) execute safely.
+                if (!td.IsInterface)
+                {
+                    for (int mi = td.Methods.Count - 1; mi >= 0; mi--)
+                    {
+                        var md = td.Methods[mi];
+                        if (md.IsVirtual && !md.IsAbstract && !md.IsNewSlot &&
+                            md.Name == "get_CursorColor" &&
+                            md.Parameters.Count == 0 &&
+                            md.ReturnType != null &&
+                            md.ReturnType.FullName == "System.Nullable`1<UnityEngine.Color>")
+                        {
+                            bool hasDirectCaller = false;
+                            foreach (var checkTd in GetAllTypesRecursive(mod.Types))
+                            {
+                                foreach (var checkMd in checkTd.Methods)
+                                {
+                                    if (!checkMd.HasBody) continue;
+                                    foreach (var ins in checkMd.Body.Instructions)
+                                    {
+                                        if (ins.Operand is MethodReference cmr && cmr.Name == md.Name && cmr.DeclaringType?.FullName == td.FullName)
+                                        {
+                                            hasDirectCaller = true;
+                                            break;
+                                        }
+                                    }
+                                    if (hasDirectCaller) break;
+                                }
+                                if (hasDirectCaller) break;
+                            }
+                            if (hasDirectCaller) continue;
+                            for (int pi = td.Properties.Count - 1; pi >= 0; pi--)
+                            {
+                                if (td.Properties[pi].GetMethod == md)
+                                {
+                                    if (td.Properties[pi].SetMethod == null)
+                                        td.Properties.RemoveAt(pi);
+                                    else
+                                        td.Properties[pi].GetMethod = null;
+                                }
+                            }
+                            td.Methods.RemoveAt(mi);
+                            LogInfo($"[PCMod:{origModName}] Removed IL2CPP-unsafe Nullable<Color> virtual override {td.FullName}.get_CursorColor (falling back to AOT base).");
+                        }
+                    }
+                }
+
                 // A1. RebalancedCrests.Core.EnemyHitContext: eliminate System.Nullable<HitInstance> (un-AOT'd 104-byte generic struct)
                 if (td.FullName == "RebalancedCrests.Core.EnemyHitContext")
                 {
@@ -2904,9 +2955,16 @@ namespace SilksongMobileAPI.CecilCore
 
                     var il = md.Body.GetILProcessor();
                     var instrs = md.Body.Instructions;
+                    bool isVespaN41Trail = td.FullName == "Vespa.Boss.Moves.NeedleConduction/N41Look" && md.Name == "Trail";
 
                     for (int i = 0; i < instrs.Count; i++)
                     {
+                        if (isVespaN41Trail && instrs[i].OpCode == OpCodes.Ldc_R4 && instrs[i].Operand is float trailRate && Math.Abs(trailRate - 90f) < 0.01f)
+                        {
+                            instrs[i].Operand = 12f;
+                            count++;
+                            continue;
+                        }
                         var ins = instrs[i];
                         if (ins.Operand is TypeReference trOp)
                             SanitizeTypeSpecAndSignature(trOp, mobileApiRef);
@@ -3031,6 +3089,125 @@ namespace SilksongMobileAPI.CecilCore
                             {
                                 ins.OpCode = OpCodes.Call;
                                 ins.Operand = mod.ImportReference(m);
+                                count++;
+                                continue;
+                            }
+                        }
+
+                        // 9k. Vespa.Boss.Drawings::Reseat(tk2dSpriteCollectionData) wrapper (pre-Inits collection, registers overlay materials, synthesizes missing Android SeatedCopies/Extra)
+                        if (ins.OpCode == OpCodes.Call && declFull == "Vespa.Boss.Drawings" && mName == "Reseat" &&
+                            mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "tk2dSpriteCollectionData")
+                        {
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var wrapMi = bridgeType?.GetMethod("VespaDrawingsReseatWrapper", BindingFlags.Static | BindingFlags.Public);
+                            if (wrapMi != null)
+                            {
+                                ins.Operand = mod.ImportReference(wrapMi);
+                                count++;
+                                continue;
+                            }
+                        }
+
+                        // 9l. Vespa.Boss.Moves.NeedleConduction/Art50::Blur(Sprite, int) -> fast GPU downsample/upsample blur (eliminates multi-second HybridCLR interpreted CPU box-blur freeze during Bind Conduct)
+                        if (ins.OpCode == OpCodes.Call && declFull == "Vespa.Boss.Moves.NeedleConduction/Art50" && mName == "Blur" &&
+                            mr.Parameters.Count == 2 && mr.Parameters[0].ParameterType.FullName == "UnityEngine.Sprite" && mr.Parameters[1].ParameterType.FullName == "System.Int32")
+                        {
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var fastBlurMi = bridgeType?.GetMethod("VespaArt50BlurFast", BindingFlags.Static | BindingFlags.Public);
+                            if (fastBlurMi != null)
+                            {
+                                ins.Operand = mod.ImportReference(fastBlurMi);
+                                count++;
+                                continue;
+                            }
+                        }
+                        // 9m. Universal Android IL2CPP fix: UnityEngine.Rendering.RenderTargetIdentifier::op_Implicit(T) is stripped on Android.
+                        // Rewrite to newobj RenderTargetIdentifier(T) when the ctor exists (e.g. Texture), or fall back to
+                        // AssetHelperBridge.MakeDefaultRenderTargetIdentifier(int) when the ctor is also stripped (e.g. BuiltinRenderTextureType).
+                        if (ins.OpCode == OpCodes.Call && declFull == "UnityEngine.Rendering.RenderTargetIdentifier" &&
+                            mName == "op_Implicit" && mr.Parameters.Count == 1)
+                        {
+                            string pFull = mr.Parameters[0].ParameterType.FullName;
+                            Type rtiType = Type.GetType("UnityEngine.Rendering.RenderTargetIdentifier, UnityEngine.CoreModule", false);
+                            Type argType = null;
+                            if (pFull == "UnityEngine.Rendering.BuiltinRenderTextureType")
+                                argType = Type.GetType("UnityEngine.Rendering.BuiltinRenderTextureType, UnityEngine.CoreModule", false);
+                            else if (pFull == "UnityEngine.Texture" || pFull == "UnityEngine.RenderTexture")
+                                argType = Type.GetType("UnityEngine.Texture, UnityEngine.CoreModule", false);
+                            else if (pFull == "System.String")
+                                argType = typeof(string);
+                            else if (pFull == "System.Int32")
+                                argType = typeof(int);
+
+                            var ctor = (rtiType != null && argType != null) ? rtiType.GetConstructor(new[] { argType }) : null;
+                            if (ctor != null)
+                            {
+                                ins.OpCode = OpCodes.Newobj;
+                                ins.Operand = mod.ImportReference(ctor);
+                                count++;
+                                continue;
+                            }
+
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var defaultRtiMi = bridgeType?.GetMethod("MakeDefaultRenderTargetIdentifier", BindingFlags.Static | BindingFlags.Public);
+                            if (defaultRtiMi != null)
+                            {
+                                if (pFull == "UnityEngine.Rendering.BuiltinRenderTextureType" || pFull == "System.Int32")
+                                {
+                                    ins.Operand = mod.ImportReference(defaultRtiMi);
+                                    count++;
+                                    continue;
+                                }
+                                else
+                                {
+                                    ins.OpCode = OpCodes.Pop;
+                                    ins.Operand = null;
+                                    var pushZero = il.Create(OpCodes.Ldc_I4_0);
+                                    var callDef = il.Create(OpCodes.Call, mod.ImportReference(defaultRtiMi));
+                                    il.InsertAfter(ins, pushZero);
+                                    il.InsertAfter(pushZero, callDef);
+                                    i += 2;
+                                    count++;
+                                    continue;
+                                }
+                            }
+                        }
+                        // 9n. Vespa.Boss.Restrict::NoOverblueOnSealed() -> throttled guard (avoids 60Hz full-HUD GetComponentsInChildren<ParticleSystem>(true) when Hornet has no blue health)
+                        if (ins.OpCode == OpCodes.Call && declFull == "Vespa.Boss.Restrict" && mName == "NoOverblueOnSealed" && mr.Parameters.Count == 0)
+                        {
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var guardMi = bridgeType?.GetMethod("VespaNoOverblueOnSealedGuard", BindingFlags.Static | BindingFlags.Public);
+                            if (guardMi != null)
+                            {
+                                ins.Operand = mod.ImportReference(guardMi);
+                                count++;
+                                continue;
+                            }
+                        }
+                        // 9o. BossKit.Core.Spray::FindMaterial(string) -> negative-cached fast lookup (prevents 2x Resources.FindObjectsOfTypeAll<Material>() per missing particle material during Bind Conduct)
+                        if (ins.OpCode == OpCodes.Call && declFull == "BossKit.Core.Spray" && mName == "FindMaterial" &&
+                            mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.String")
+                        {
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var fastMatMi = bridgeType?.GetMethod("VespaSprayFindMaterialFast", BindingFlags.Static | BindingFlags.Public);
+                            if (fastMatMi != null)
+                            {
+                                ins.Operand = mod.ImportReference(fastMatMi);
+                                count++;
+                                continue;
+                            }
+                        }
+                        // 9p. Vespa.Boss.Moves.NeedleConduction/BindRun::Tick(float) -> lightweight per-cast profiler wrapper (logs 1 summary line per cast)
+                        if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                            declFull == "Vespa.Boss.Moves.NeedleConduction/BindRun" && mName == "Tick" &&
+                            mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.Single")
+                        {
+                            var bridgeType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.AssetHelperBridge");
+                            var profMi = bridgeType?.GetMethod("VespaBindRunTickProfiled", BindingFlags.Static | BindingFlags.Public);
+                            if (profMi != null)
+                            {
+                                ins.OpCode = OpCodes.Call;
+                                ins.Operand = mod.ImportReference(profMi);
                                 count++;
                                 continue;
                             }
@@ -3493,34 +3670,77 @@ namespace SilksongMobileAPI.CecilCore
                             var m = _harmonyBridgeType.GetMethod("ToTitleCaseSafe", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
                         }
-                        if (declFull == "System.Linq.Enumerable" && mr is GenericInstanceMethod gimEnum && gimEnum.GenericArguments.Count == 1 && _harmonyBridgeType != null)
+                        if (declFull == "System.Linq.Enumerable" && mr is GenericInstanceMethod gimEnum && _harmonyBridgeType != null)
                         {
-                            if (mName == "ToHashSet" && (mr.Parameters.Count == 1 || mr.Parameters.Count == 2))
+                            if (gimEnum.GenericArguments.Count == 1)
                             {
-                                string hName = mr.Parameters.Count == 1 ? "EnumerableToHashSet" : "EnumerableToHashSetComparer";
-                                var openM = _harmonyBridgeType.GetMethod(hName, BindingFlags.Static | BindingFlags.Public);
-                                if (openM != null)
+                                if (mName == "ToHashSet" && (mr.Parameters.Count == 1 || mr.Parameters.Count == 2))
                                 {
-                                    var ginst = new GenericInstanceMethod(mod.ImportReference(openM));
-                                    ginst.GenericArguments.Add(gimEnum.GenericArguments[0]);
-                                    ins.OpCode = OpCodes.Call;
-                                    ins.Operand = ginst;
-                                    count++;
-                                    continue;
+                                    string hName = mr.Parameters.Count == 1 ? "EnumerableToHashSet" : "EnumerableToHashSetComparer";
+                                    var openM = _harmonyBridgeType.GetMethod(hName, BindingFlags.Static | BindingFlags.Public);
+                                    if (openM != null)
+                                    {
+                                        var ginst = new GenericInstanceMethod(mod.ImportReference(openM));
+                                        ginst.GenericArguments.Add(gimEnum.GenericArguments[0]);
+                                        ins.OpCode = OpCodes.Call;
+                                        ins.Operand = ginst;
+                                        count++;
+                                        continue;
+                                    }
+                                }
+                                // Redirect Enumerable.TakeLast<T> to HarmonyBridge.EnumerableTakeLast<T>
+                                else if (mName == "TakeLast" && mr.Parameters.Count == 2)
+                                {
+                                    var openM = _harmonyBridgeType.GetMethod("EnumerableTakeLast", BindingFlags.Static | BindingFlags.Public);
+                                    if (openM != null)
+                                    {
+                                        var ginst = new GenericInstanceMethod(mod.ImportReference(openM));
+                                        ginst.GenericArguments.Add(gimEnum.GenericArguments[0]);
+                                        ins.OpCode = OpCodes.Call;
+                                        ins.Operand = ginst;
+                                        count++;
+                                        continue;
+                                    }
                                 }
                             }
-                            // Redirect Enumerable.TakeLast<T> to HarmonyBridge.EnumerableTakeLast<T>
-                            else if (mName == "TakeLast" && mr.Parameters.Count == 2)
+
+                            // ARM64 IL2CPP + HybridCLR guard: when LINQ runs over a generic ValueType (e.g. ValueTuple<..., bool>
+                            // or KeyValuePair<int, T>) with a Func<T, ...> delegate, AOT System.Core -> HybridCLR callback can SIGSEGV.
+                            // Route those 2-parameter delegate overloads to interpreted HarmonyBridge helpers.
+                            if (mr.Parameters.Count == 2 &&
+                                gimEnum.GenericArguments.Count >= 1 &&
+                                gimEnum.GenericArguments[0].IsValueType &&
+                                gimEnum.GenericArguments[0] is GenericInstanceType)
                             {
-                                var openM = _harmonyBridgeType.GetMethod("EnumerableTakeLast", BindingFlags.Static | BindingFlags.Public);
-                                if (openM != null)
+                                string p1Full = mr.Parameters[1].ParameterType?.FullName ?? "";
+                                bool isFunc2 = p1Full.StartsWith("System.Func`2<", StringComparison.Ordinal);
+                                string linqBridge = null;
+                                if (isFunc2 && gimEnum.GenericArguments.Count == 1)
                                 {
-                                    var ginst = new GenericInstanceMethod(mod.ImportReference(openM));
-                                    ginst.GenericArguments.Add(gimEnum.GenericArguments[0]);
-                                    ins.OpCode = OpCodes.Call;
-                                    ins.Operand = ginst;
-                                    count++;
-                                    continue;
+                                    if (mName == "Any") linqBridge = "EnumerableAnyPred";
+                                    else if (mName == "All") linqBridge = "EnumerableAllPred";
+                                    else if (mName == "FirstOrDefault") linqBridge = "EnumerableFirstOrDefaultPred";
+                                    else if (mName == "Where") linqBridge = "EnumerableWherePred";
+                                }
+                                else if (isFunc2 && gimEnum.GenericArguments.Count == 2)
+                                {
+                                    if (mName == "Select") linqBridge = "EnumerableSelectProj";
+                                    else if (mName == "OrderBy") linqBridge = "EnumerableOrderByKey";
+                                    else if (mName == "OrderByDescending") linqBridge = "EnumerableOrderByDescendingKey";
+                                }
+                                if (linqBridge != null)
+                                {
+                                    var openM = _harmonyBridgeType.GetMethod(linqBridge, BindingFlags.Static | BindingFlags.Public);
+                                    if (openM != null && openM.GetGenericArguments().Length == gimEnum.GenericArguments.Count)
+                                    {
+                                        var ginst = new GenericInstanceMethod(mod.ImportReference(openM));
+                                        for (int gi = 0; gi < gimEnum.GenericArguments.Count; gi++)
+                                            ginst.GenericArguments.Add(gimEnum.GenericArguments[gi]);
+                                        ins.OpCode = OpCodes.Call;
+                                        ins.Operand = ginst;
+                                        count++;
+                                        continue;
+                                    }
                                 }
                             }
                         }
@@ -4657,19 +4877,31 @@ namespace SilksongMobileAPI.CecilCore
                             }
                         }
 
-                        // 9i. BossKit.Core.GpuCopy::ReadNow redirect (avoids stripped Texture2D.GetPixelData<ushort> / RGBAHalf on Android IL2CPP)
-                        if (ins.OpCode == OpCodes.Call && declFull == "BossKit.Core.GpuCopy" && mName == "ReadNow" &&
-                            mr.Parameters.Count == 2 &&
-                            mr.Parameters[0].ParameterType.FullName == "UnityEngine.RenderTexture" &&
+                        // 9i. BossKit.Core.GpuCopy::ReadNow & ToBytes redirects (avoids stripped GetPixelData<ushort> / cleared GpuCopy..cctor LUTs)
+                        if (ins.OpCode == OpCodes.Call && declFull == "BossKit.Core.GpuCopy" && mr.Parameters.Count == 2 &&
                             mr.Parameters[1].ParameterType.FullName == "System.Boolean")
                         {
-                            var shimType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.BepInExShims");
-                            var shimMi = shimType?.GetMethod("GpuCopyReadNow", BindingFlags.Static | BindingFlags.Public);
-                            if (shimMi != null)
+                            if (mName == "ReadNow" && mr.Parameters[0].ParameterType.FullName == "UnityEngine.RenderTexture")
                             {
-                                ins.Operand = mod.ImportReference(shimMi);
-                                count++;
-                                continue;
+                                var shimType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.BepInExShims");
+                                var shimMi = shimType?.GetMethod("GpuCopyReadNow", BindingFlags.Static | BindingFlags.Public);
+                                if (shimMi != null)
+                                {
+                                    ins.Operand = mod.ImportReference(shimMi);
+                                    count++;
+                                    continue;
+                                }
+                            }
+                            else if (mName == "ToBytes" && mr.Parameters[0].ParameterType.FullName == "System.UInt16[]")
+                            {
+                                var shimType = _adapterBuilderType?.Assembly.GetType("SilksongMobileAPI.BepInExShims");
+                                var shimMi = shimType?.GetMethod("GpuCopyToBytes", BindingFlags.Static | BindingFlags.Public);
+                                if (shimMi != null)
+                                {
+                                    ins.Operand = mod.ImportReference(shimMi);
+                                    count++;
+                                    continue;
+                                }
                             }
                         }
 
@@ -7227,6 +7459,11 @@ namespace SilksongMobileAPI.CecilCore
                 }
             }
 
+            var loadedAssetHelper = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => a != null &&
+                    (string.Equals(a.GetName().Name, "AssetHelper", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(a.GetName().Name, "Silksong.AssetHelper", StringComparison.OrdinalIgnoreCase)));
+
             foreach (var tref in mod.GetTypeReferences().ToArray())
             {
                 if (tref == null || tref is TypeSpecification) continue;
@@ -7261,6 +7498,15 @@ namespace SilksongMobileAPI.CecilCore
                 else if (scopeName == "mscorlib")
                 {
                     if (typeof(object).Assembly.GetType(tref.FullName.Replace('/', '+'), false) != null)
+                        continue;
+                }
+                else if (scopeName.Equals("AssetHelper", StringComparison.OrdinalIgnoreCase) ||
+                         scopeName.Equals("Silksong.AssetHelper", StringComparison.OrdinalIgnoreCase))
+                {
+                    // 00_IRIS rewrites PC mods before BepInEx loads AssetHelper.dll.
+                    // Keep Silksong.AssetHelper.* references bound to the real AssetHelper assembly
+                    // instead of synthesizing empty stubs in SilksongMobileAPI_AutoShims_*.
+                    if (loadedAssetHelper == null || loadedAssetHelper.GetType(tref.FullName.Replace('/', '+'), false) != null)
                         continue;
                 }
 
@@ -7674,6 +7920,10 @@ namespace SilksongMobileAPI.CecilCore
                         case "get_startSize":
                         case "set_startSize":
                             pFieldName = "m_StartSize"; flagFieldName = "m_StartSizeSet"; isStartSize = true; break;
+                        case "get_randomSeed":
+                        case "set_randomSeed":
+                            if (!isEmitParams) { pFieldName = "m_RandomSeed"; }
+                            break;
                     }
 
                     // Confirm getter/setter parameter count and return void-ness match expected property accessor shape

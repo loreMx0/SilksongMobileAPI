@@ -1,5 +1,34 @@
 # Silksong Mobile PC Mod Compatibility API - Changelog
 
+## [v2.9.8.93] - 2026-12-19
+
+### Removed
+- **HK1/Godhome Boss Damage Multiplier (`Source/SilksongMobileAPIPlugin.cs`)**:
+  - Removed `HkSilksongDamageScalingPatch` and `CfgHkSilksongDamageScaling` so Hollow Knight / Godhome bosses deal their original unscaled damage.
+
+### Fixed
+- **Mentor Vespa Multi-Sprite Spritesheet Glitch & 31 Missing Drawings (`Source/AssetHelperBridge.cs`, `CecilCore/CecilEngine.cs`, `Source/EmbeddedPayloads.cs`)**:
+  - Added Cecil pass `9k` (`CacheVersionTag = "v29893"`) redirecting `Vespa.Boss.Drawings::Reseat(tk2dSpriteCollectionData)` to `AssetHelperBridge.VespaDrawingsReseatWrapper`:
+    - **Prefix**: Calls `coll.Init()` before `Drawings.Reseat`/`Overlay` runs so `tk2dBaseSprite.AddComponent<tk2dSprite>` (one line later in `Body.Spawn`) cannot trigger a deferred `coll.Init()` that resets all 15 overlaid `Vespa.repaint.*` `materialInst`s back to `materials[0]` (`atlas0`, the `2048x4096` spritesheet) while leaving their UVs at `(0..1, 0..1)`.
+    - **Postfix**: Registers every custom per-definition `Material` into `coll.materials` / `coll.materialInsts` with a matching `def.materialId`, clears stale `def.flipped` (`TPackerCW`) flags on overlaid frames, and synthesizes all 28 missing `SeatedCopies` (`fall0..2`, `spin1..7`, `ddspin1..6`, `step0..1`, `ddcoil`, `ddcock`, `ddstandup`, `ddflat`, `ddrise`, `ddlean`, `ddstance`, `ddfall0..2`, `ball4`, `somoutf`, `somoutb`) plus 5 `Extra` aliases (`throw_old0000..0004` from `sting_shot0000..0004`) directly from `Vespa Boss Cln` on Android where `red_memory.spriteatlas` is absent.
+
+## [v2.9.8.92] - 2026-12-19
+
+### Fixed
+- **Scene-Aware Sprite Cache Refresh for Mentor Vespa (`Source/AssetHelperBridge.cs`)**:
+  - Confirmed from `LogOutput.log` (31 `sequence: a script names 'fall0'...'ddfall2'` errors) and `Vespa.Boss.Drawings.Reseat` that `AssetHelperBridge.BonemasterGetCachedSpritesArray()` returned a stale Title-Screen sprite snapshot taken before `Memory_Red` loaded, leaving `Drawings.Reseat` with 0 `red_memory` sprites (breaking UV re-seating, `Extra` / `SeatedCopies` sprites, `ChargeArc`, and `ChargeBlade`).
+  - Updated `BonemasterGetCachedSpritesArray()` to refresh `_bmCachedSpritesArray` when the active scene handle or loaded scene count changes, and unpack any loaded `red_memory` `SpriteAtlas` once (stripping `(Clone)` from sprite names) if `< 50` `red_memory` sprites are resident.
+  - Added lightweight `VespaStateDiagnosticTracker` on `Vespa:Control` to log FSM state transitions and hero floor-clip (`y < 712`) to pinpoint the exact attack causing any remaining floor-push or native `SIGSEGV`.
+- **`BepInExShims.EnsureHalfLuts` Thread-Safety & NaN Guard (`Source/BepInExShims.cs`)**:
+  - Added `_halfLutLock` with `Volatile.Read`/`Write` for arm64 memory visibility and guarded `float.IsNaN` before `Clamp01`/`Pow`.
+
+## [v2.9.8.91] - 2026-12-19
+
+### Fixed
+- **`BossKit.Core.GpuCopy.ToBytes` Lazy LUT Shim (`Source/BepInExShims.cs`, `CecilCore/CecilEngine.cs`, `Source/EmbeddedPayloads.cs`)**:
+  - Confirmed from rewritten `Vespa` IL that `CecilEngine.cs:6023` cleared `BossKit.Core.GpuCopy..cctor()`, leaving `GpuCopy.Raw` and `GpuCopy.Srgb` `null` and throwing `NullReferenceException` when `QueensVerdict.GoldOf` called `GpuCopy.ToBytes` during `Vespa.Boss.Brain.Build`.
+  - Added lazy-initialized `BepInExShims.GpuCopyToBytes(ushort[], bool)` and redirected `BossKit.Core.GpuCopy::ToBytes` in pass `9i` (keeping `GpuCopy..cctor()` cleared for zero startup overhead on Bonemaster), bumped `CacheVersionTag` to `"v29891"`, and re-embedded `CecilCoreGZip`.
+
 ## [v2.9.8.90] - 2026-12-19
 
 ### Fixed

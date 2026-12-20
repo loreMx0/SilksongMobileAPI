@@ -2688,7 +2688,8 @@ namespace SilksongMobileAPI
                 foreach (var mod in mods)
                 {
                     InstalledModItem capturedMod = mod;
-                    string subDesc = $"v{mod.Version}" + (mod.IsCore ? " (Core API)" : "");
+                    string authorPart = (!string.IsNullOrEmpty(mod.Author) && !string.Equals(mod.Author, "Unknown", StringComparison.OrdinalIgnoreCase)) ? $" by {mod.Author}" : "";
+                    string subDesc = $"v{mod.Version}{authorPart}" + (mod.IsCore ? " (Core API)" : "");
                     MenuButton horizBtn = CreateHorizontalOptionRow(
                         scrollPaneRt,
                         mod.DisplayName,
@@ -2823,9 +2824,10 @@ namespace SilksongMobileAPI
                 {
                     InstalledModItem capturedMod = mod;
                     long kb = Math.Max(1L, mod.SizeBytes / 1024L);
+                    string authorPart = (!string.IsNullOrEmpty(mod.Author) && !string.Equals(mod.Author, "Unknown", StringComparison.OrdinalIgnoreCase)) ? $" by {mod.Author}" : "";
                     string label = mod.PendingDeleteConfirm
                         ? $"<color=#FF5555>CONFIRM UNINSTALL: {mod.DisplayName}? (Tap Again)</color>"
-                        : $"{mod.DisplayName}  <size=22><color=#FFAA88>[UNINSTALL]</color> v{mod.Version} ({kb} KB)</size>";
+                        : $"{mod.DisplayName}  <size=22><color=#FFAA88>[UNINSTALL]</color> v{mod.Version}{authorPart} ({kb} KB)</size>";
 
                     Text rowTextRef = null;
                     MenuButton delBtn = CreateRowButton(scrollPaneRt, label, () =>
@@ -4017,7 +4019,7 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.8.90";
+        public const string CurrentVersionText = "2.9.8.99";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
 
         private static string AppendCacheBuster(string url)

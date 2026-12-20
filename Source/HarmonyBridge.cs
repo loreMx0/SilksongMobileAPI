@@ -677,6 +677,108 @@ namespace SilksongMobileAPI
             return res;
         }
 
+        // Interpreted LINQ bridges for generic ValueTypes (e.g., ValueTuple<..., bool>, KeyValuePair<int, T>)
+        // so AOT System.Core.dll never invokes a HybridCLR-interpreted Func<ValueType, ...> delegate across ARM64 ABI.
+        public static bool EnumerableAnyPred<T>(IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+            foreach (var item in source)
+                if (predicate(item)) return true;
+            return false;
+        }
+
+        public static bool EnumerableAllPred<T>(IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+            foreach (var item in source)
+                if (!predicate(item)) return false;
+            return true;
+        }
+
+        public static T EnumerableFirstOrDefaultPred<T>(IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+            foreach (var item in source)
+                if (predicate(item)) return item;
+            return default;
+        }
+
+        public static IEnumerable<T> EnumerableWherePred<T>(IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (predicate == null) throw new ArgumentNullException(nameof(predicate));
+            var res = new List<T>();
+            foreach (var item in source)
+                if (predicate(item)) res.Add(item);
+            return res;
+        }
+
+        public static IEnumerable<TResult> EnumerableSelectProj<TSource, TResult>(IEnumerable<TSource> source, Func<TSource, TResult> selector)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (selector == null) throw new ArgumentNullException(nameof(selector));
+            var res = new List<TResult>();
+            foreach (var item in source)
+                res.Add(selector(item));
+            return res;
+        }
+
+        private sealed class SafeOrderedEnumerable<T> : IOrderedEnumerable<T>
+        {
+            private readonly List<T> _items;
+            private readonly Comparison<T> _comparison;
+
+            public SafeOrderedEnumerable(List<T> items, Comparison<T> comparison)
+            {
+                _items = items;
+                _comparison = comparison;
+            }
+
+            public IOrderedEnumerable<T> CreateOrderedEnumerable<TKey>(Func<T, TKey> keySelector, IComparer<TKey> comparer, bool descending)
+            {
+                if (keySelector == null) throw new ArgumentNullException(nameof(keySelector));
+                var cmp = comparer ?? Comparer<TKey>.Default;
+                var next = new List<T>(_items);
+                Comparison<T> combined = (a, b) =>
+                {
+                    int c = _comparison(a, b);
+                    if (c != 0) return c;
+                    int c2 = cmp.Compare(keySelector(a), keySelector(b));
+                    return descending ? -c2 : c2;
+                };
+                next.Sort(combined);
+                return new SafeOrderedEnumerable<T>(next, combined);
+            }
+
+            public IEnumerator<T> GetEnumerator() => _items.GetEnumerator();
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _items.GetEnumerator();
+        }
+
+        public static IOrderedEnumerable<TSource> EnumerableOrderByKey<TSource, TKey>(IEnumerable<TSource> source, Func<TSource, TKey> keySelector)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (keySelector == null) throw new ArgumentNullException(nameof(keySelector));
+            var list = new List<TSource>(source);
+            var cmp = Comparer<TKey>.Default;
+            Comparison<TSource> comp = (a, b) => cmp.Compare(keySelector(a), keySelector(b));
+            list.Sort(comp);
+            return new SafeOrderedEnumerable<TSource>(list, comp);
+        }
+
+        public static IOrderedEnumerable<TSource> EnumerableOrderByDescendingKey<TSource, TKey>(IEnumerable<TSource> source, Func<TSource, TKey> keySelector)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (keySelector == null) throw new ArgumentNullException(nameof(keySelector));
+            var list = new List<TSource>(source);
+            var cmp = Comparer<TKey>.Default;
+            Comparison<TSource> comp = (a, b) => cmp.Compare(keySelector(b), keySelector(a));
+            list.Sort(comp);
+            return new SafeOrderedEnumerable<TSource>(list, comp);
+        }
+
         /// <summary>Polyfill for <c>RuntimeHelpers.GetSubArray&lt;T&gt;</c> backing C# 8+ <see cref="System.Range"/> array slices.</summary>
         public static T[] GetSubArraySafe<T>(T[] array, System.Range range)
         {

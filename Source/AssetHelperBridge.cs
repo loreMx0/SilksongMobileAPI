@@ -1983,9 +1983,131 @@ namespace SilksongMobileAPI
         }
 
         /// <summary>Returns the cached array of resident <see cref="Sprite"/>s, prewarming caches if needed.</summary>
+        private static int _bmCachedSpritesSceneHandle = -1;
+        private static int _bmCachedSpritesSceneCount = -1;
+        private static readonly HashSet<int> _bmUnpackedRedMemoryAtlases = new HashSet<int>();
+
         public static Sprite[] BonemasterGetCachedSpritesArray()
         {
-            if (_bmCachedSpritesArray == null) PrewarmBonemasterGlobalCaches();
+            int activeHandle = -1;
+            int sceneCount = -1;
+            string activeName = "";
+            try
+            {
+                var sc = SceneManager.GetActiveScene();
+                activeHandle = sc.handle;
+                activeName = sc.name ?? "";
+                sceneCount = SceneManager.sceneCount;
+            }
+            catch { }
+
+            if (_bmCachedSpritesArray == null)
+            {
+                PrewarmBonemasterGlobalCaches();
+                _bmCachedSpritesSceneHandle = activeHandle;
+                _bmCachedSpritesSceneCount = sceneCount;
+            }
+            else if ((activeHandle != -1 && activeHandle != _bmCachedSpritesSceneHandle) ||
+                     (sceneCount != -1 && sceneCount != _bmCachedSpritesSceneCount))
+            {
+                _bmCachedSpritesSceneHandle = activeHandle;
+                _bmCachedSpritesSceneCount = sceneCount;
+                try
+                {
+                    var allSprites = UnityEngine.Resources.FindObjectsOfTypeAll<UnityEngine.Sprite>();
+                    int redMemCount = 0;
+                    if (allSprites != null)
+                    {
+                        for (int i = 0; i < allSprites.Length; i++)
+                        {
+                            var s = allSprites[i];
+                            if (s != null && s.texture != null &&
+                                (s.texture.name ?? "").IndexOf("red_memory", StringComparison.OrdinalIgnoreCase) >= 0)
+                                redMemCount++;
+                        }
+                    }
+
+                    // If red_memory sprites are not yet unpacked, unpack any loaded red_memory SpriteAtlas
+                    // once (even before entering Memory_Red, e.g., when Drawings.Reseat runs in Belltown).
+                    if (redMemCount < 50)
+                    {
+                        bool unpackedAny = false;
+                        var atlases = UnityEngine.Resources.FindObjectsOfTypeAll<UnityEngine.U2D.SpriteAtlas>();
+                        if (atlases != null)
+                        {
+                            for (int i = 0; i < atlases.Length; i++)
+                            {
+                                var atlas = atlases[i];
+                                if (atlas == null) continue;
+                                string aname = atlas.name ?? "";
+                                if (aname.IndexOf("red_memory", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                    _bmUnpackedRedMemoryAtlases.Add(atlas.GetInstanceID()))
+                                {
+                                    int count = atlas.spriteCount;
+                                    if (count > 0)
+                                    {
+                                        var atlasSprites = new UnityEngine.Sprite[count];
+                                        int got = atlas.GetSprites(atlasSprites);
+                                        for (int j = 0; j < got; j++)
+                                        {
+                                            var sp = atlasSprites[j];
+                                            if (sp != null && !string.IsNullOrEmpty(sp.name))
+                                            {
+                                                if (sp.name.EndsWith("(Clone)", StringComparison.Ordinal))
+                                                    sp.name = sp.name.Substring(0, sp.name.Length - 7);
+                                                sp.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+                                                _bmSpriteCache[sp.name] = sp;
+                                                unpackedAny = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (unpackedAny)
+                        {
+                            allSprites = UnityEngine.Resources.FindObjectsOfTypeAll<UnityEngine.Sprite>();
+                            redMemCount = 0;
+                            if (allSprites != null)
+                            {
+                                for (int i = 0; i < allSprites.Length; i++)
+                                {
+                                    var s = allSprites[i];
+                                    if (s != null && s.texture != null &&
+                                        (s.texture.name ?? "").IndexOf("red_memory", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        redMemCount++;
+                                }
+                            }
+                        }
+                    }
+
+                    if (allSprites != null)
+                    {
+                        _bmCachedSpritesArray = allSprites;
+                        for (int i = 0; i < allSprites.Length; i++)
+                        {
+                            var s = allSprites[i];
+                            if (s != null && !string.IsNullOrEmpty(s.name))
+                            {
+                                string clean = s.name.Replace("(Clone)", "").Trim();
+                                if (!_bmSpriteCache.ContainsKey(clean) || _bmSpriteCache[clean] == null)
+                                    _bmSpriteCache[clean] = s;
+                                if (!_bmSpriteCache.ContainsKey(s.name) || _bmSpriteCache[s.name] == null)
+                                    _bmSpriteCache[s.name] = s;
+                            }
+                        }
+                    }
+
+                    if (string.Equals(activeName, "Memory_Red", StringComparison.OrdinalIgnoreCase) || redMemCount > 0)
+                    {
+                        SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                            $"[MentorVespaBridge] Refreshed sprite cache for '{activeName}': total={allSprites?.Length ?? 0}, red_memory={redMemCount}");
+                    }
+                }
+                catch { }
+            }
+
             return _bmCachedSpritesArray ?? Array.Empty<Sprite>();
         }
 
@@ -2702,10 +2824,48 @@ namespace SilksongMobileAPI
                                ?? Type.GetType("BossKit.Fight.Rig, Bonemaster", false);
                     var relinkMi = rigType?.GetMethod("Relink", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
                     relinkMi?.Invoke(null, new object[] { instance });
+
+                    if (string.Equals(key, "Vespa:Control", StringComparison.Ordinal) &&
+                        go.GetComponent<VespaStateDiagnosticTracker>() == null)
+                    {
+                        var tracker = go.AddComponent<VespaStateDiagnosticTracker>();
+                        tracker.Fsm = instance;
+                    }
                 }
                 catch (Exception ex)
                 {
                     SilksongMobileAPIPlugin.LogDiagnosticError($"[AssetHelperBridge] BonemasterMachines build failed for '{key}': {ex}");
+                }
+            }
+        }
+
+        /// <summary>Zero-allocation O(1) tk2d material-sync guard for <c>Vespa:Control</c>.</summary>
+        private sealed class VespaStateDiagnosticTracker : MonoBehaviour
+        {
+            public PlayMakerFSM Fsm;
+            private tk2dSprite _tk2dSprite;
+            private MeshRenderer _meshRenderer;
+            private bool _componentsCached;
+
+            private void LateUpdate()
+            {
+                if (!_componentsCached)
+                {
+                    _componentsCached = true;
+                    _tk2dSprite = GetComponent<tk2dSprite>();
+                    _meshRenderer = GetComponent<MeshRenderer>();
+                }
+
+                // O(1) pointer check: keep MeshRenderer.sharedMaterial synced with CurrentSprite's overlaid material
+                // without any FindObjectsByType scans, UV reads, MPB queries, or per-frame disk logging.
+                if (_tk2dSprite == null || _meshRenderer == null) return;
+                var def = _tk2dSprite.CurrentSprite;
+                if (def == null) return;
+
+                Material expectedMat = def.materialInst != null ? def.materialInst : def.material;
+                if (expectedMat != null && !ReferenceEquals(_meshRenderer.sharedMaterial, expectedMat))
+                {
+                    _meshRenderer.sharedMaterial = expectedMat;
                 }
             }
         }
@@ -5239,7 +5399,236 @@ namespace SilksongMobileAPI
             }
             finally
             {
+                SanitizeBlurPlanesAndCameraClipPlanes();
                 _mentorVespaShelfPreloading = false;
+            }
+        }
+
+        /// <summary>
+        /// Purges any null, destroyed, or uninitialized (null <c>meshRenderer</c>) <c>BlurPlane</c> entries left
+        /// in <c>BlurPlane._blurPlanes</c> after additive scene extraction, then refreshes camera clip planes on
+        /// active <c>LightBlurredBackground</c> instances so the main camera cannot get stuck black on save load.
+        /// </summary>
+        private static void SanitizeBlurPlanesAndCameraClipPlanes()
+        {
+            try
+            {
+                int removed = 0;
+                var list = BlurPlane._blurPlanes;
+                if (list != null)
+                {
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        var bp = list[i];
+                        if (bp == null || bp.meshRenderer == null)
+                        {
+                            list.RemoveAt(i);
+                            removed++;
+                        }
+                    }
+                }
+
+                var lbgs = UnityEngine.Object.FindObjectsByType<LightBlurredBackground>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+                int refreshed = 0;
+                if (lbgs != null)
+                {
+                    bool loggedLbgErr = false;
+                    for (int i = 0; i < lbgs.Length; i++)
+                    {
+                        var lbg = lbgs[i];
+                        if (lbg == null || !lbg.enabled) continue;
+                        try
+                        {
+                            lbg.UpdateCameraClipPlanes();
+                            refreshed++;
+                        }
+                        catch (Exception ex)
+                        {
+                            if (!loggedLbgErr)
+                            {
+                                loggedLbgErr = true;
+                                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[AssetHelperBridge] LightBlurredBackground.UpdateCameraClipPlanes warning: {ex.Message}");
+                            }
+                        }
+                    }
+                }
+
+                if (removed > 0)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticWarn($"[AssetHelperBridge] Purged {removed} stale/broken BlurPlane entry(ies); refreshed {refreshed} LightBlurredBackground camera(s).");
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[AssetHelperBridge] SanitizeBlurPlanesAndCameraClipPlanes warning: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Multi-tick post-save-load screen/camera/fader diagnostic and stuck-transition recovery coroutine
+        /// triggered on the first playable scene loaded after <c>Menu_Title</c>.
+        /// </summary>
+        public static IEnumerator CoCheckPostSaveLoadScreen(string sceneName, int expectedGen)
+        {
+            float[] waits = new float[] { 1.2f, 1.8f, 2.0f }; // checks at ~1.2s, ~3.0s, ~5.0s
+            for (int tick = 0; tick < waits.Length; tick++)
+            {
+                yield return new WaitForSecondsRealtime(waits[tick]);
+                if (expectedGen != SilksongMobileAPIPlugin._postSaveCheckGen) yield break;
+
+                string activeNow = SceneManager.GetActiveScene().name ?? "";
+                bool sameActiveScene = string.Equals(activeNow, sceneName, StringComparison.OrdinalIgnoreCase);
+
+                try
+                {
+                    var gm = GameManager.instance;
+                    var gc = GameCameras.instance;
+                    var cam = (gc != null && gc.mainCamera != null) ? gc.mainCamera : Camera.main;
+                    var hero = HeroController.instance;
+                    var ih = (gm != null && gm.inputHandler != null) ? gm.inputHandler : InputHandler.Instance;
+                    var pd = PlayerData.instance;
+                    bool inTrans = gm != null && gm.IsInSceneTransition;
+                    bool hasFinished = gm != null && gm.HasFinishedEnteringScene;
+                    bool hasHero = hero != null;
+                    bool acceptingInput = hasHero && hero.acceptingInput;
+                    bool ihAccepting = ih != null && ih.acceptingInput;
+                    bool ctrlRelinq = hasHero && hero.controlReqlinquished;
+                    bool atBench = pd != null && pd.atBench;
+
+                    Color faderCol = Color.clear;
+                    bool gotFaderCol = false;
+                    try
+                    {
+                        faderCol = ScreenFaderUtils.GetColour();
+                        gotFaderCol = true;
+                    }
+                    catch { }
+
+                    string sfState = (gm != null && gm.screenFader_fsm != null) ? (gm.screenFader_fsm.ActiveStateName ?? "null") : "none";
+                    string cfState = (gc != null && gc.cameraFadeFSM != null) ? (gc.cameraFadeFSM.ActiveStateName ?? "null") : "none";
+                    int blurCount = BlurPlane._blurPlanes != null ? BlurPlane._blurPlanes.Count : -1;
+
+                    string camInfo = cam != null
+                        ? $"en={cam.enabled},mask=0x{cam.cullingMask:X},clip=({cam.nearClipPlane:F2}..{cam.farClipPlane:F1}),clr={cam.clearFlags},rt={(cam.targetTexture != null)}"
+                        : "null";
+
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                        $"[SaveLoadScreenGuard] tick={tick} Scene='{sceneName}' active='{activeNow}' inTrans={inTrans} hasFin={hasFinished} hasHero={hasHero} input={acceptingInput} ihInput={ihAccepting} relinq={ctrlRelinq} atBench={atBench} " +
+                        $"preloader={ModPreloaderScreen.IsActive} ts={Time.timeScale:F2} " +
+                        $"fader={(gotFaderCol ? $"rgba({faderCol.r:F2},{faderCol.g:F2},{faderCol.b:F2},{faderCol.a:F2})" : "err")} " +
+                        $"sfState='{sfState}' cfState='{cfState}' blurPlanes={blurCount} cam=[{camInfo}]");
+
+                    bool screenLooksBlack = (gotFaderCol && faderCol.a > 0.5f) || (cam != null && !cam.enabled);
+                    bool transitionStuckLocked = tick >= 1 && (inTrans || (!hasFinished && !ihAccepting));
+                    if (!screenLooksBlack && !transitionStuckLocked)
+                    {
+                        yield break;
+                    }
+
+                    // Recover immediately if transition already ended, or at tick >= 1 (~3.0s+) if stuck in transition with Hero spawned.
+                    bool readyToRecover = sameActiveScene && gm != null && hasHero && !ModPreloaderScreen.IsActive &&
+                                          Time.timeScale > 0.01f && (!inTrans || tick >= 1);
+                    if (readyToRecover)
+                    {
+                        SilksongMobileAPIPlugin.LogDiagnosticWarn(
+                            $"[SaveLoadScreenGuard] Recovering stuck post-save state at tick={tick} in '{sceneName}' (inTrans={inTrans}, hasFin={hasFinished}, camEn={cam?.enabled}, faderA={faderCol.a:F2}, input={acceptingInput}, ihInput={ihAccepting}, relinq={ctrlRelinq}, atBench={atBench}).");
+                        if (cam != null && !cam.enabled)
+                        {
+                            cam.enabled = true;
+                        }
+                        try { UIManager.instance?.BlankScreen(false); } catch { }
+                        if (gm.IsInSceneTransition)
+                        {
+                            try { gm.IsInSceneTransition = false; } catch { }
+                        }
+                        if (gm.RespawningHero)
+                        {
+                            try { gm.RespawningHero = false; } catch { }
+                        }
+                        if (pd != null && pd.disablePause)
+                        {
+                            pd.disablePause = false;
+                        }
+                        if (ih != null)
+                        {
+                            try { ih.AllowPause(); } catch { }
+                            try { ih.StartAcceptingInput(); } catch { }
+                            try { ih.PlayingInput(); } catch { }
+                        }
+                        if (gm.GameState != GlobalEnums.GameState.PLAYING)
+                        {
+                            try { gm.SetState(GlobalEnums.GameState.PLAYING); } catch { }
+                        }
+                        if (!hasFinished)
+                        {
+                            try { gm.FinishedEnteringScene(); } catch { }
+                        }
+                        try { gm.FadeSceneIn(); } catch { }
+                        if (gotFaderCol && faderCol.a > 0.5f)
+                        {
+                            try { ScreenFaderUtils.Fade(faderCol, Color.clear, 0.25f); } catch { }
+                        }
+                        if (gc != null && gc.cameraFadeFSM != null &&
+                            cfState.IndexOf("Idle", StringComparison.OrdinalIgnoreCase) < 0 &&
+                            cfState.IndexOf("Clear", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            try { gc.cameraFadeFSM.SendEventSafe("FADE SCENE IN"); } catch { }
+                        }
+
+                        // Unlock HeroController so Hornet isn't frozen on the bench or spawn point.
+                        try
+                        {
+                            if (hero.cState != null)
+                                hero.cState.transitioning = false;
+                            hero.isHeroInPosition = true;
+                            hero.HeroLockState = default;
+
+                            bool benchFsmActiveResting = false;
+                            if (atBench && PlayMakerFSM.FsmList != null)
+                            {
+                                for (int fi = 0; fi < PlayMakerFSM.FsmList.Count; fi++)
+                                {
+                                    var fsm = PlayMakerFSM.FsmList[fi];
+                                    if (fsm == null || !fsm.isActiveAndEnabled) continue;
+                                    if (!string.Equals(fsm.FsmName, "Bench Control", StringComparison.Ordinal)) continue;
+                                    string st = fsm.ActiveStateName ?? "";
+                                    if (st.IndexOf("Rest", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    {
+                                        benchFsmActiveResting = true;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if (atBench && benchFsmActiveResting)
+                            {
+                                // Bench Control FSM is actively holding Hornet in Resting; with InputHandler & GameState unlocked,
+                                // accepting input allows her to stand up cleanly on the next directional/jump press.
+                                hero.AcceptInput();
+                            }
+                            else
+                            {
+                                if (pd != null && pd.atBench)
+                                    pd.atBench = false;
+                                hero.RegainControl(true);
+                                hero.StartAnimationControl();
+                                hero.AcceptInput();
+                            }
+
+                            SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                                $"[SaveLoadScreenGuard] Post-recovery state: inTrans={gm.IsInSceneTransition} gmState={gm.GameState} input={hero.acceptingInput} ihInput={(ih != null && ih.acceptingInput)} relinq={hero.controlReqlinquished} benchFsmResting={benchFsmActiveResting}");
+                        }
+                        catch (Exception heroEx)
+                        {
+                            SilksongMobileAPIPlugin.LogDiagnosticWarn($"[SaveLoadScreenGuard] Hero unlock warning: {heroEx.Message}");
+                        }
+                        yield break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticWarn($"[SaveLoadScreenGuard] tick={tick} warning: {ex.Message}");
+                }
             }
         }
 
@@ -5271,6 +5660,12 @@ namespace SilksongMobileAPI
                 "silkbossclndata",
                 "tk2danimations_assets_areamemory",
                 "tk2dcollections_assets_areamemory",
+                "sprites_assets_assets_sprite_",
+                "-red_memory-",
+                "sprites_assets_assets_sprites_scenery_hive",
+                "sprites_assets_assets_sprites_hornet_bosses_phantom",
+                "spriteatlases_assets_all",
+                "spriteatlases_assets_",
                 "red_memory.spriteatlas",
                 "memory.spriteatlas",
                 "hornet.spriteatlas",
@@ -5310,6 +5705,11 @@ namespace SilksongMobileAPI
             }
 
             var toOpenLocs = new List<IResourceLocation>();
+            var toOpenAtlasLocs = new List<IResourceLocation>();
+            var wantedAtlasStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "red_memory", "memory", "hornet", "organ", "tools"
+            };
             try
             {
                 foreach (var locator in Addressables.ResourceLocators)
@@ -5318,6 +5718,28 @@ namespace SilksongMobileAPI
                     foreach (var keyObj in locator.Keys)
                     {
                         if (!(keyObj is string catalogKey) || string.IsNullOrEmpty(catalogKey)) continue;
+
+                        // Match SpriteAtlas locations directly by filename stem (e.g. Assets/Sprites/_Atlases/Organ.spriteatlas or "Organ")
+                        string cleanKey = catalogKey.Replace('\\', '/');
+                        int slash = cleanKey.LastIndexOf('/');
+                        string leaf = slash >= 0 ? cleanKey.Substring(slash + 1) : cleanKey;
+                        string stem = leaf;
+                        if (stem.EndsWith(".spriteatlasv2", StringComparison.OrdinalIgnoreCase))
+                            stem = stem.Substring(0, stem.Length - 14);
+                        else if (stem.EndsWith(".spriteatlas", StringComparison.OrdinalIgnoreCase))
+                            stem = stem.Substring(0, stem.Length - 12);
+                        if (wantedAtlasStems.Contains(stem) &&
+                            locator.Locate(catalogKey, typeof(UnityEngine.U2D.SpriteAtlas), out var saLocs) &&
+                            saLocs != null)
+                        {
+                            for (int si = 0; si < saLocs.Count; si++)
+                            {
+                                var saLoc = saLocs[si];
+                                if (saLoc != null && !toOpenAtlasLocs.Contains(saLoc))
+                                    toOpenAtlasLocs.Add(saLoc);
+                            }
+                        }
+
                         bool matched = false;
                         foreach (var req in requestedBundles)
                         {
@@ -5359,6 +5781,40 @@ namespace SilksongMobileAPI
                 }
             }
             catch { }
+
+            if (toOpenAtlasLocs.Count > 0)
+            {
+                int loadedAtlases = 0;
+                for (int ai = 0; ai < toOpenAtlasLocs.Count; ai++)
+                {
+                    AsyncOperationHandle<UnityEngine.U2D.SpriteAtlas> saOp = default;
+                    bool saStarted = false;
+                    try
+                    {
+                        saOp = Addressables.LoadAssetAsync<UnityEngine.U2D.SpriteAtlas>(toOpenAtlasLocs[ai]);
+                        saStarted = saOp.IsValid();
+                    }
+                    catch { }
+                    if (saStarted)
+                    {
+                        yield return saOp;
+                        if (saOp.Status == AsyncOperationStatus.Succeeded && saOp.Result != null)
+                        {
+                            _pinnedVespaAtlasHandles.Add(saOp);
+                            var sa = saOp.Result;
+                            sa.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+                            if (!string.IsNullOrEmpty(sa.name))
+                                _addressableAssetCache[sa.name] = sa;
+                            PrecacheAtlasSprites(sa);
+                            loadedAtlases++;
+                        }
+                    }
+                }
+                if (loadedAtlases > 0)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Preloaded {loadedAtlases}/{toOpenAtlasLocs.Count} Addressable SpriteAtlas(es) for Mentor Vespa.");
+                }
+            }
 
             if (toOpenLocs.Count > 0)
             {
@@ -5446,6 +5902,918 @@ namespace SilksongMobileAPI
 
             string missingSuffix = missingNames.Count > 0 ? $" | missing=[{string.Join(", ", missingNames)}]" : "";
             SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Preloaded {resolvedWants}/{totalWants} Mentor Vespa Borrow wants & {toOpenLocs.Count} Android bundle(s).{missingSuffix}");
+
+            // Preload Vespa's sprite definitions + Bind Conduct sprites during the IRIS boot loading screen
+            // (chunked across frames so the preloader stays smooth) so save-file loading does NOT stall
+            // doing 106+ synchronous AssetBundle.LoadAsset<Sprite> calls in Belltown.
+            var bootSpriteNames = new List<string>(140);
+            var seenBootSprites = new HashSet<string>(StringComparer.Ordinal);
+            try
+            {
+                var allColls = UnityEngine.Resources.FindObjectsOfTypeAll<tk2dSpriteCollectionData>();
+                if (allColls != null)
+                {
+                    for (int ci = 0; ci < allColls.Length; ci++)
+                    {
+                        var c = allColls[ci];
+                        if (c == null || string.IsNullOrEmpty(c.name) ||
+                            c.name.IndexOf("Vespa Boss Cln", StringComparison.OrdinalIgnoreCase) < 0)
+                            continue;
+                        if (c.spriteDefinitions != null)
+                        {
+                            for (int di = 0; di < c.spriteDefinitions.Length; di++)
+                            {
+                                var d = c.spriteDefinitions[di];
+                                if (d != null && !string.IsNullOrEmpty(d.name) && seenBootSprites.Add(d.name))
+                                    bootSpriteNames.Add(d.name);
+                            }
+                        }
+                    }
+                }
+                for (int ei = 0; ei < _vespaExtraAliases.Length; ei++)
+                {
+                    if (seenBootSprites.Add(_vespaExtraAliases[ei].ExtraName))
+                        bootSpriteNames.Add(_vespaExtraAliases[ei].ExtraName);
+                }
+                if (seenBootSprites.Add("hive_extras_living_0009_Layer-29"))
+                    bootSpriteNames.Add("hive_extras_living_0009_Layer-29");
+                if (seenBootSprites.Add("hive_charm_plinth_0004_1"))
+                    bootSpriteNames.Add("hive_charm_plinth_0004_1");
+            }
+            catch { }
+
+            if (bootSpriteNames.Count > 0)
+            {
+                int bootLoaded = 0;
+                for (int si = 0; si < bootSpriteNames.Count; si++)
+                {
+                    string spName = bootSpriteNames[si];
+                    try
+                    {
+                        if (!_bmSpriteCache.TryGetValue(spName, out var existing) || existing == null)
+                        {
+                            var sp = TryLoadFromIndexedBundles(spName, typeof(Sprite)) as Sprite;
+                            if (sp != null)
+                            {
+                                sp.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+                                _bmSpriteCache[spName] = sp;
+                                bootLoaded++;
+                            }
+                        }
+                    }
+                    catch { }
+                    if ((si & 7) == 7)
+                    {
+                        ModPreloaderScreen.StatusText = $"Preloading Mentor Vespa Sprites ({si + 1}/{bootSpriteNames.Count})...";
+                        yield return null;
+                    }
+                }
+                if (bootLoaded > 0)
+                {
+                    _bmCachedSpritesArray = UnityEngine.Resources.FindObjectsOfTypeAll<Sprite>();
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Boot-preloaded {bootLoaded}/{bootSpriteNames.Count} Vespa Sprite(s) during IRIS loading screen.");
+                }
+            }
+
+            // Pre-warm Vespa's heavy CPU/GPU static caches during the IRIS boot loading screen so
+            // save-file load (ChargeBlade.Warm) and Memory_Red entry (WarmBind / SlamLook.Warm / Sound.Warm)
+            // hit warm caches immediately instead of stalling for 5-6 seconds.
+            ModPreloaderScreen.StatusText = "Pre-warming Mentor Vespa Fight Assets...";
+            yield return null;
+            try
+            {
+                var cbWarm = vespaAsm.GetType("Vespa.Boss.Moves.ChargeBlade", false)
+                    ?.GetMethod("Warm", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                cbWarm?.Invoke(null, null);
+            }
+            catch (Exception ex) { SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Boot ChargeBlade.Warm warning: {(ex.InnerException ?? ex).Message}"); }
+            yield return null;
+
+            try
+            {
+                // Seed NeedleConduction+GlassCell.found from our boot-preloaded _bmSpriteCache so
+                // GlassCell.Find("hive_extras_living_0009_Layer-29") and ("hive_charm_plinth_0004_1")
+                // succeed during IRIS boot (without requiring Memory_Red SpriteRenderers to be loaded).
+                // This ensures GlassSplit.Get, Art50.PlinthParts (CPU flood-fill + chamfer transform),
+                // and all 5 VespaArt50BlurFast calls finish at boot instead of stalling on first Bind Conduct cast!
+                var ncType = vespaAsm.GetType("Vespa.Boss.Moves.NeedleConduction", false);
+                var gcType = ncType?.GetNestedType("GlassCell", BindingFlags.NonPublic | BindingFlags.Public);
+                var foundField = gcType?.GetField("found", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                bool seededCell = false, seededPlinth = false;
+                if (foundField?.GetValue(null) is System.Collections.IDictionary foundDict)
+                {
+                    Shader defaultShader = Shader.Find("Sprites/Default");
+                    Material defaultMat = defaultShader != null ? new Material(defaultShader) : null;
+                    if (defaultMat != null)
+                        defaultMat.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+
+                    if (_bmSpriteCache.TryGetValue("hive_extras_living_0009_Layer-29", out var cellSp) && cellSp != null)
+                    {
+                        foundDict["hive_extras_living_0009_Layer-29"] = new ValueTuple<Sprite, Material>(cellSp, defaultMat);
+                        seededCell = true;
+                    }
+                    if (_bmSpriteCache.TryGetValue("hive_charm_plinth_0004_1", out var plinthSp) && plinthSp != null)
+                    {
+                        foundDict["hive_charm_plinth_0004_1"] = new ValueTuple<Sprite, Material>(plinthSp, defaultMat);
+                        seededPlinth = true;
+                    }
+                }
+                var swWarmBind = System.Diagnostics.Stopwatch.StartNew();
+                var ncWarmBind = ncType?.GetMethod("WarmBind", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(int), typeof(float), typeof(float) }, null);
+                ncWarmBind?.Invoke(null, new object[] { 19, 3f, 9f });
+                swWarmBind.Stop();
+                SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                    $"[MentorVespaBridge] Boot WarmBind seeded=(cell={seededCell}, plinth={seededPlinth}) completed in {swWarmBind.ElapsedMilliseconds} ms (blurCache={_vespaFastBlurCache.Count}).");
+            }
+            catch (Exception ex) { SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Boot NeedleConduction.WarmBind warning: {(ex.InnerException ?? ex).Message}"); }
+            yield return null;
+
+            try
+            {
+                var slWarm = vespaAsm.GetType("Vespa.Boss.Moves.SlamLook", false)
+                    ?.GetMethod("Warm", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                slWarm?.Invoke(null, null);
+            }
+            catch (Exception ex) { SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Boot SlamLook.Warm warning: {(ex.InnerException ?? ex).Message}"); }
+            yield return null;
+
+            try
+            {
+                var sndWarm = vespaAsm.GetType("BossKit.Core.Sound", false)
+                    ?.GetMethod("Warm", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                sndWarm?.Invoke(null, null);
+            }
+            catch (Exception ex) { SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Boot Sound.Warm warning: {(ex.InnerException ?? ex).Message}"); }
+            SilksongMobileAPIPlugin.LogDiagnosticAlways("[MentorVespaBridge] Completed IRIS boot pre-warming for Mentor Vespa.");
+        }
+
+        /// <summary>
+        /// Cecil pass <c>9m</c> fallback when both <c>RenderTargetIdentifier::op_Implicit(BuiltinRenderTextureType)</c>
+        /// and <c>RenderTargetIdentifier::.ctor(BuiltinRenderTextureType)</c> are stripped on Android IL2CPP.
+        /// </summary>
+        public static UnityEngine.Rendering.RenderTargetIdentifier MakeDefaultRenderTargetIdentifier(int builtinOrNameId)
+        {
+            return default(UnityEngine.Rendering.RenderTargetIdentifier);
+        }
+
+        private static bool _vespaRestrictLookupDone;
+        private static FieldInfo _vespaRestrictCapField;
+        private static FieldInfo _vespaRestrictOverblueField;
+        private static MethodInfo _vespaRestrictNoOverblueMethod;
+        private static int _vespaOverblueScannedCap;
+        private static float _vespaOverblueLastScanTime = -10f;
+
+        /// <summary>
+        /// Cecil pass <c>9n</c> throttled guard for <c>Vespa.Boss.Restrict::NoOverblueOnSealed()</c>.
+        /// When Hornet has no lifeblood/overblue HUD particle systems (<c>overblue.Count == 0</c>), the
+        /// original method rescanned the entire HUD with <c>GetComponentsInChildren&lt;ParticleSystem&gt;(true)</c>
+        /// every single LateUpdate while health was sealed. This guard throttles empty rescans to once per second.
+        /// </summary>
+        public static void VespaNoOverblueOnSealedGuard()
+        {
+            try
+            {
+                if (!_vespaRestrictLookupDone)
+                {
+                    _vespaRestrictLookupDone = true;
+                    foreach (var a in SilksongMobileAPI.HarmonyBridge.GetCachedLoadedAssemblies())
+                    {
+                        if (a != null && string.Equals(a.GetName().Name, "Vespa", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var rt = a.GetType("Vespa.Boss.Restrict", false);
+                            if (rt != null)
+                            {
+                                const BindingFlags BF = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                                _vespaRestrictCapField = rt.GetField("cap", BF);
+                                _vespaRestrictOverblueField = rt.GetField("overblue", BF);
+                                _vespaRestrictNoOverblueMethod = rt.GetMethod("NoOverblueOnSealed", BF, null, Type.EmptyTypes, null);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (_vespaRestrictNoOverblueMethod == null) return;
+
+                if (_vespaRestrictCapField != null && _vespaRestrictCapField.GetValue(null) is int cap)
+                {
+                    if (cap <= 0)
+                    {
+                        _vespaOverblueScannedCap = 0;
+                        return;
+                    }
+                    if (_vespaRestrictOverblueField?.GetValue(null) is System.Collections.ICollection overblue &&
+                        overblue.Count == 0 &&
+                        _vespaOverblueScannedCap == cap &&
+                        (UnityEngine.Time.unscaledTime - _vespaOverblueLastScanTime) < 1.0f)
+                    {
+                        return;
+                    }
+                    _vespaOverblueScannedCap = cap;
+                    _vespaOverblueLastScanTime = UnityEngine.Time.unscaledTime;
+                }
+                _vespaRestrictNoOverblueMethod.Invoke(null, null);
+            }
+            catch { }
+        }
+
+        private static readonly Dictionary<string, Material> _vespaSprayMatCache = new Dictionary<string, Material>(StringComparer.Ordinal);
+        private static readonly HashSet<string> _vespaSprayMatMisses = new HashSet<string>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Cecil pass <c>9o</c> replacement for <c>BossKit.Core.Spray::FindMaterial(string)</c>.
+        /// Negative-caches missing materials so <c>Resources.FindObjectsOfTypeAll&lt;Material&gt;()</c>
+        /// is not scanned twice on every <c>vespa.sting.thunk</c> / <c>Embers50</c> spawn during Bind Conduct.
+        /// </summary>
+        public static Material VespaSprayFindMaterialFast(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            if (_vespaSprayMatCache.TryGetValue(name, out var cached) && cached != null)
+                return cached;
+            if (_vespaSprayMatMisses.Contains(name))
+                return null;
+
+            Material found = null;
+            try
+            {
+                var allMats = UnityEngine.Resources.FindObjectsOfTypeAll<Material>();
+                if (allMats != null)
+                {
+                    for (int i = 0; i < allMats.Length; i++)
+                    {
+                        var m = allMats[i];
+                        if (m == null || !string.Equals(m.name, name, StringComparison.Ordinal))
+                            continue;
+                        if (found == null) found = m;
+                        if (m.shader != null && m.shader.name != null &&
+                            m.shader.name.IndexOf("Additive", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            found = m;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            if (found != null)
+                _vespaSprayMatCache[name] = found;
+            else
+                _vespaSprayMatMisses.Add(name);
+            return found;
+        }
+
+        private static MethodInfo _vespaBindRunTickMethod;
+        private static PropertyInfo _vespaBindRunDoneProp;
+        private static object _vespaBindRunLastObj;
+        private static int _vespaBindRunTicks;
+        private static int _vespaBindRunSlowTicks;
+        private static double _vespaBindRunMaxTickMs;
+        private static double _vespaBindRunTotalMs;
+        private static double _vespaBindRunMaxFrameDtMs;
+        private static bool _vespaBindRunLoggedDone;
+
+        /// <summary>
+        /// Cecil pass <c>9p</c> lightweight profiler wrapper for <c>Vespa.Boss.Moves.NeedleConduction/BindRun::Tick(float)</c>.
+        /// Logs a single summary line per Bind Conduct cast so we can separate CPU spikes from GPU fill-rate drops.
+        /// </summary>
+        public static void VespaBindRunTickProfiled(object bindRun, float dt)
+        {
+            if (bindRun == null) return;
+            try
+            {
+                if (_vespaBindRunTickMethod == null)
+                {
+                    var t = bindRun.GetType();
+                    _vespaBindRunTickMethod = t.GetMethod("Tick", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(float) }, null);
+                    _vespaBindRunDoneProp = t.GetProperty("Done", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                }
+                if (_vespaBindRunTickMethod == null) return;
+
+                if (!ReferenceEquals(_vespaBindRunLastObj, bindRun))
+                {
+                    _vespaBindRunLastObj = bindRun;
+                    _vespaBindRunTicks = 0;
+                    _vespaBindRunSlowTicks = 0;
+                    _vespaBindRunMaxTickMs = 0d;
+                    _vespaBindRunTotalMs = 0d;
+                    _vespaBindRunMaxFrameDtMs = 0d;
+                    _vespaBindRunLoggedDone = false;
+                }
+
+                double dtMs = dt * 1000d;
+                if (dtMs > _vespaBindRunMaxFrameDtMs) _vespaBindRunMaxFrameDtMs = dtMs;
+
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                _vespaBindRunTickMethod.Invoke(bindRun, new object[] { dt });
+                double elapsedMs = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000d / System.Diagnostics.Stopwatch.Frequency;
+
+                _vespaBindRunTicks++;
+                _vespaBindRunTotalMs += elapsedMs;
+                if (elapsedMs > _vespaBindRunMaxTickMs) _vespaBindRunMaxTickMs = elapsedMs;
+                if (elapsedMs > 16d) _vespaBindRunSlowTicks++;
+
+                bool isDone = _vespaBindRunDoneProp != null && _vespaBindRunDoneProp.GetValue(bindRun) is bool b && b;
+                if (isDone && !_vespaBindRunLoggedDone)
+                {
+                    _vespaBindRunLoggedDone = true;
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                        $"[MentorVespaBridge] BindConduct profile: ticks={_vespaBindRunTicks}, totalCpu={_vespaBindRunTotalMs:F1}ms, maxTickCpu={_vespaBindRunMaxTickMs:F1}ms, slowTicks(>16ms)={_vespaBindRunSlowTicks}, maxFrameDt={_vespaBindRunMaxFrameDtMs:F1}ms");
+                }
+            }
+            catch { }
+        }
+
+        private static readonly List<AsyncOperationHandle<UnityEngine.U2D.SpriteAtlas>> _pinnedVespaAtlasHandles = new List<AsyncOperationHandle<UnityEngine.U2D.SpriteAtlas>>();
+        private static readonly Dictionary<string, Sprite> _vespaFastBlurCache = new Dictionary<string, Sprite>(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Fast GPU downsample/upsample replacement for <c>Vespa.Boss.Moves.NeedleConduction+Art50.Blur(Sprite, int)</c>.
+        /// Avoids running a 3-pass <c>Parallel.For</c> CPU pixel box-blur inside HybridCLR's interpreter, which froze
+        /// Android for 2-3 seconds whenever Mentor Vespa activated <c>Bind Conduct</c>.
+        /// </summary>
+        public static Sprite VespaArt50BlurFast(Sprite s, int radius)
+        {
+            if (s == null || s.texture == null) return null;
+            if (radius <= 0) return s;
+
+            string key = s.GetInstanceID() + "|" + radius;
+            if (_vespaFastBlurCache.TryGetValue(key, out var cached) && cached != null)
+                return cached;
+
+            RenderTexture rtSmall = null;
+            RenderTexture rtOut = null;
+            RenderTexture prevActive = RenderTexture.active;
+            try
+            {
+                Texture tex = s.texture;
+                Rect tr = s.textureRect;
+                int w = Mathf.Max(2, Mathf.RoundToInt(tr.width));
+                int h = Mathf.Max(2, Mathf.RoundToInt(tr.height));
+                int div = Mathf.Clamp(radius / 2, 2, 8);
+                int sw = Mathf.Max(4, w / div);
+                int sh = Mathf.Max(4, h / div);
+
+                rtSmall = RenderTexture.GetTemporary(sw, sh, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Default);
+                rtOut = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Default);
+                rtSmall.filterMode = FilterMode.Bilinear;
+                rtOut.filterMode = FilterMode.Bilinear;
+
+                Vector2 scale = new Vector2(tr.width / Mathf.Max(1f, tex.width), tr.height / Mathf.Max(1f, tex.height));
+                Vector2 offset = new Vector2(tr.x / Mathf.Max(1f, tex.width), tr.y / Mathf.Max(1f, tex.height));
+                Graphics.Blit(tex, rtSmall, scale, offset);
+                Graphics.Blit(rtSmall, rtOut);
+
+                RenderTexture.active = rtOut;
+                Texture2D outTex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+                {
+                    name = "Vespa bind50 blur " + (s.name ?? "") + " " + radius,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp
+                };
+                outTex.ReadPixels(new Rect(0f, 0f, w, h), 0, 0);
+                outTex.Apply(false, true);
+                UnityEngine.Object.DontDestroyOnLoad(outTex);
+
+                Vector2 pivot = new Vector2(
+                    s.pivot.x / Mathf.Max(1f, s.rect.width),
+                    s.pivot.y / Mathf.Max(1f, s.rect.height));
+                Sprite sp = Sprite.Create(outTex, new Rect(0f, 0f, w, h), pivot, s.pixelsPerUnit, 0u, SpriteMeshType.FullRect);
+                sp.name = outTex.name;
+                UnityEngine.Object.DontDestroyOnLoad(sp);
+                _vespaFastBlurCache[key] = sp;
+                if (string.Equals(SceneManager.GetActiveScene().name, "Memory_Red", StringComparison.OrdinalIgnoreCase))
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] VespaArt50BlurFast cache MISS in Memory_Red: sprite='{s.name}' r={radius} ({w}x{h})");
+                }
+                return sp;
+            }
+            catch
+            {
+                return s;
+            }
+            finally
+            {
+                RenderTexture.active = prevActive;
+                if (rtSmall != null) RenderTexture.ReleaseTemporary(rtSmall);
+                if (rtOut != null) RenderTexture.ReleaseTemporary(rtOut);
+            }
+        }
+
+        private static MethodInfo _vespaOrigReseatMethod;
+        private static readonly HashSet<int> _vespaReseatFixedCollections = new HashSet<int>();
+
+        private readonly struct VespaSeatedSpec
+        {
+            public readonly string Name;
+            public readonly string From;
+            public readonly float Turn;
+            public readonly float Cx;
+            public readonly float Cy;
+            public readonly float Dx;
+            public readonly float Dy;
+
+            public VespaSeatedSpec(string name, string from, float turn, float cx, float cy, float dx, float dy)
+            {
+                Name = name;
+                From = from;
+                Turn = turn;
+                Cx = cx;
+                Cy = cy;
+                Dx = dx;
+                Dy = dy;
+            }
+        }
+
+        // Exact seated copy transforms from Vespa.Boss.Drawings.SeatedCopies for Android where red_memory.spriteatlas is absent.
+        private static readonly VespaSeatedSpec[] _vespaSeatedSpecs = new VespaSeatedSpec[]
+        {
+            new VespaSeatedSpec("ddspin1", "somersault0003", 0f, 0.15f, 0.09f, -0.125f, -0.72f),
+            new VespaSeatedSpec("ddspin3", "somersault0002", 0f, 0.48f, 0.15f, -0.5f, -0.685f),
+            new VespaSeatedSpec("ddspin5", "somersault0001", 0f, 0.12f, 0.52f, -0.185f, -0.96f),
+            new VespaSeatedSpec("ddspin6", "somersault0004", 0f, -0.18f, 0.46f, 0.09f, -0.85f),
+            new VespaSeatedSpec("ddcoil", "attack_dash0003", 0f, -0.16f, 0.31f, 0f, -0.68f),
+            new VespaSeatedSpec("ddcock", "attack_dash0004", 0f, -0.56f, 0.58f, 0f, -0.94f),
+            new VespaSeatedSpec("ddstandup", "tele_in0004", 0f, 0.11f, 0.17f, -0.08f, -0.25f),
+            new VespaSeatedSpec("ddflat", "tele_in0003", 0f, 0.03f, -0.13f, -0.14f, -0.21f),
+            new VespaSeatedSpec("ddrise", "tele_in0003", 30f, 0.03f, -0.13f, -0.14f, -0.21f),
+            new VespaSeatedSpec("ddlean", "tele_in0004", -30f, 0.11f, 0.17f, -0.16f, -0.51f),
+            new VespaSeatedSpec("ddstance", "tele_in0004", 0f, 0.11f, 0.17f, -0.16f, -0.51f),
+            new VespaSeatedSpec("ddfall0", "jump0003", 0f, -0.16f, 1.33f, 0.16f, -1.67f),
+            new VespaSeatedSpec("ddfall1", "jump0004", 0f, -0.14f, 1.35f, 0.14f, -1.69f),
+            new VespaSeatedSpec("ddfall2", "jump0005", 0f, -0.14f, 1.38f, 0.14f, -1.72f),
+            new VespaSeatedSpec("fall0", "jump0003", 0f, -0.16f, 1.33f, 0.16f, -0.78f),
+            new VespaSeatedSpec("fall1", "jump0004", 0f, -0.14f, 1.35f, 0.14f, -0.8f),
+            new VespaSeatedSpec("fall2", "jump0005", 0f, -0.14f, 1.38f, 0.14f, -0.89f),
+            new VespaSeatedSpec("spin1", "somersault0003", 0f, 0.15f, 0.09f, -0.15f, 0.26f),
+            new VespaSeatedSpec("spin3", "somersault0002", 0f, 0.48f, 0.15f, -0.48f, 0.2f),
+            new VespaSeatedSpec("spin4", "somersault0002", 45f, 0.48f, 0.15f, -0.48f, 0.2f),
+            new VespaSeatedSpec("spin5", "somersault0001", 0f, 0.12f, 0.52f, -0.12f, -0.17f),
+            new VespaSeatedSpec("spin6", "somersault0004", 45f, -0.18f, 0.46f, 0.18f, -0.11f),
+            new VespaSeatedSpec("spin7", "somersault0004", 90f, -0.18f, 0.46f, 0.18f, -0.11f),
+            new VespaSeatedSpec("ball4", "somersault0004", 0f, -0.18f, 0.46f, 0.18f, -0.11f),
+            new VespaSeatedSpec("somoutf", "somersault0000", 15f, 0.01f, 0.88f, -0.01f, -0.53f),
+            new VespaSeatedSpec("somoutb", "somersault0000", -15f, 0.01f, 0.88f, -0.01f, -0.53f),
+            new VespaSeatedSpec("step0", "jump0000", -30f, 0f, 0f, 0f, -0.6575f),
+            new VespaSeatedSpec("step1", "jump0001", -30f, 0f, 0f, 0f, -0.6883f)
+        };
+
+        private static readonly (string ExtraName, string FallbackFrom)[] _vespaExtraAliases = new (string, string)[]
+        {
+            ("throw_old0000", "sting_shot0000"),
+            ("throw_old0001", "sting_shot0001"),
+            ("throw_old0002", "sting_shot0002"),
+            ("throw_old0003", "sting_shot0003"),
+            ("throw_old0004", "sting_shot0004")
+        };
+
+        /// <summary>
+        /// Cecil pass <c>9k</c> wrapper for <c>Vespa.Boss.Drawings.Reseat(tk2dSpriteCollectionData)</c>:
+        /// (1) calls <c>coll.Init()</c> BEFORE <c>Drawings.Reseat</c>/<c>Overlay</c> assigns per-frame repainted PNG materials
+        ///     (preventing <c>tk2dBaseSprite.AddComponent</c> from calling <c>coll.Init()</c> afterward and resetting
+        ///     overlaid <c>materialInst</c> back to <c>atlas0</c>, which rendered the full 2048x4096 spritesheet on a 0..1 quad);
+        /// (2) invokes the original <c>Vespa.Boss.Drawings.Reseat(coll)</c>;
+        /// (3) registers every custom per-definition <see cref="Material"/> into <c>coll.materials</c> / <c>coll.materialInsts</c>
+        ///     with matching <c>def.materialId</c>, clears stale <c>def.flipped</c> flags on overlaid frames, and synthesizes all
+        ///     28 <c>SeatedCopies</c> + 5 <c>Extra</c> (<c>throw_old0000..0004</c>) missing on Android where <c>red_memory.spriteatlas</c> is absent.
+        /// </summary>
+        public static int VespaDrawingsReseatWrapper(tk2dSpriteCollectionData coll)
+        {
+            if (coll == null) return 0;
+
+            VespaDrawingsReseat_Prefix(coll);
+
+            int result = 0;
+            try
+            {
+                if (_vespaOrigReseatMethod == null)
+                {
+                    foreach (var a in SilksongMobileAPI.HarmonyBridge.GetCachedLoadedAssemblies())
+                    {
+                        if (a != null && string.Equals(a.GetName().Name, "Vespa", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var dt = a.GetType("Vespa.Boss.Drawings", false);
+                            _vespaOrigReseatMethod = dt?.GetMethod("Reseat", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(tk2dSpriteCollectionData) }, null);
+                            break;
+                        }
+                    }
+                }
+                if (_vespaOrigReseatMethod != null)
+                {
+                    object ret = _vespaOrigReseatMethod.Invoke(null, new object[] { coll });
+                    if (ret is int ri) result = ri;
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] VespaDrawingsReseatWrapper invoke warning: {(ex.InnerException ?? ex).Message}");
+            }
+
+            SilksongMobileAPIPlugin.LogDiagnosticAlways($"[MentorVespaBridge] Drawings.Reseat('{coll?.name ?? "null"}') returned reseated={result}");
+            VespaDrawingsReseat_Postfix(coll);
+            return result;
+        }
+
+        private static void VespaDrawingsReseat_Prefix(tk2dSpriteCollectionData coll)
+        {
+            if (coll == null) return;
+            try
+            {
+                // Ensure tk2dSpriteCollectionData.Init() has already populated materialInsts BEFORE Drawings.Reseat/Overlay
+                // assigns per-frame custom materials; otherwise AddComponent<tk2dSprite> runs Init() afterward and resets
+                // every overlaid definition's materialInst back to materials[0] (atlas0 2048x4096 spritesheet).
+                coll.Init();
+            }
+            catch { }
+
+            // Eagerly load all Vespa sprite definitions + throw_old extras from indexed Android Sprite bundles
+            // (e.g. sprites_assets_assets_sprite_* + sactx-*-red_memory-*) BEFORE Drawings.Reseat calls
+            // Resources.FindObjectsOfTypeAll<Sprite>(), so all 123/123 drawings reseat cleanly instead of 13/123.
+            try
+            {
+                var namesToLoad = new HashSet<string>(StringComparer.Ordinal);
+                if (coll.spriteDefinitions != null)
+                {
+                    for (int i = 0; i < coll.spriteDefinitions.Length; i++)
+                    {
+                        var d = coll.spriteDefinitions[i];
+                        if (d != null && !string.IsNullOrEmpty(d.name))
+                            namesToLoad.Add(d.name);
+                    }
+                }
+                for (int i = 0; i < _vespaExtraAliases.Length; i++)
+                    namesToLoad.Add(_vespaExtraAliases[i].ExtraName);
+
+                int loadedFromBundle = 0;
+                foreach (var spName in namesToLoad)
+                {
+                    if (_bmSpriteCache.TryGetValue(spName, out var existing) && existing != null)
+                        continue;
+                    var sp = TryLoadFromIndexedBundles(spName, typeof(Sprite)) as Sprite;
+                    if (sp != null)
+                    {
+                        sp.hideFlags |= HideFlags.DontUnloadUnusedAsset;
+                        _bmSpriteCache[spName] = sp;
+                        loadedFromBundle++;
+                    }
+                }
+                if (loadedFromBundle > 0)
+                {
+                    // Refresh cached sprites array so BonemasterGetCachedSpritesArray sees the newly loaded sprites
+                    _bmCachedSpritesArray = UnityEngine.Resources.FindObjectsOfTypeAll<Sprite>();
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                        $"[MentorVespaBridge] Pre-Reseat loaded {loadedFromBundle}/{namesToLoad.Count} Vespa Sprite(s) from Android Sprite bundle(s).");
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] Pre-Reseat sprite preload warning: {ex.Message}");
+            }
+        }
+
+        private static void VespaDrawingsReseat_Postfix(tk2dSpriteCollectionData coll, bool isInst = false)
+        {
+            if (coll == null || coll.spriteDefinitions == null || coll.spriteDefinitions.Length == 0) return;
+            try
+            {
+                // Name-based Sprite reseat fallback for Android: if Drawings.Reseat couldn't match by texture.name
+                // containing "red_memory" (e.g. Android SpriteAtlas pages named sactx-*), match loaded Sprites directly
+                // by def.name without overwriting custom PNG overlays ("Vespa picture ...").
+                int reseatedByName = 0;
+                int matchedSpritesCount = 0;
+                string sampleMatchedTex = "none";
+                if (!isInst && coll.materials != null && coll.materials.Length > 0 && coll.materials[0] != null)
+                {
+                    Material baseMat = coll.materials[0];
+                    var spriteByName = new Dictionary<string, Sprite>(StringComparer.Ordinal);
+                    var defNames = new HashSet<string>(StringComparer.Ordinal);
+                    for (int i = 0; i < coll.spriteDefinitions.Length; i++)
+                    {
+                        var d = coll.spriteDefinitions[i];
+                        if (d != null && !string.IsNullOrEmpty(d.name)) defNames.Add(d.name);
+                    }
+                    for (int i = 0; i < _vespaExtraAliases.Length; i++)
+                        defNames.Add(_vespaExtraAliases[i].ExtraName);
+
+                    foreach (var kv in _bmSpriteCache)
+                    {
+                        if (kv.Value != null && defNames.Contains(kv.Key) && !spriteByName.ContainsKey(kv.Key))
+                            spriteByName[kv.Key] = kv.Value;
+                    }
+                    if (spriteByName.Count < 50)
+                    {
+                        var allLoaded = UnityEngine.Resources.FindObjectsOfTypeAll<Sprite>();
+                        if (allLoaded != null)
+                        {
+                            for (int i = 0; i < allLoaded.Length; i++)
+                            {
+                                var sp = allLoaded[i];
+                                if (sp == null || sp.texture == null || string.IsNullOrEmpty(sp.name)) continue;
+                                string clean = sp.name.EndsWith("(Clone)", StringComparison.Ordinal) ? sp.name.Substring(0, sp.name.Length - 7) : sp.name;
+                                if (defNames.Contains(clean) && !spriteByName.ContainsKey(clean))
+                                    spriteByName[clean] = sp;
+                            }
+                        }
+                    }
+
+                    matchedSpritesCount = spriteByName.Count;
+                    if (matchedSpritesCount > 0)
+                    {
+                        var texMats = new Dictionary<Texture2D, Material>();
+                        for (int i = 0; i < coll.spriteDefinitions.Length; i++)
+                        {
+                            var def = coll.spriteDefinitions[i];
+                            if (def == null || string.IsNullOrEmpty(def.name)) continue;
+                            Material curMat = def.materialInst != null ? def.materialInst : def.material;
+                            string curMatName = curMat != null ? (curMat.name ?? "") : "";
+                            if (curMatName.StartsWith("Vespa picture ", StringComparison.Ordinal) ||
+                                curMatName.StartsWith("Vespa (", StringComparison.Ordinal))
+                                continue; // preserve Drawings.Reseat seated copies (Turn/Cx/Cy/Dx/Dy) & custom PNG overlays
+                            if (!spriteByName.TryGetValue(def.name, out var sp) || sp == null || sp.texture == null)
+                                continue;
+                            var verts = sp.vertices;
+                            var tris = sp.triangles;
+                            var uvs = sp.uv;
+                            if (verts == null || verts.Length == 0 || tris == null || tris.Length == 0 || uvs == null || uvs.Length != verts.Length)
+                                continue;
+
+                            if (sampleMatchedTex == "none") sampleMatchedTex = sp.texture.name ?? "unnamed";
+                            if (!texMats.TryGetValue(sp.texture, out var mat))
+                            {
+                                mat = new Material(baseMat)
+                                {
+                                    name = "Vespa (" + sp.texture.name + ")",
+                                    mainTexture = sp.texture
+                                };
+                                texMats[sp.texture] = mat;
+                            }
+
+                            var pos = new Vector3[verts.Length];
+                            Vector2 vMin = new Vector2(float.MaxValue, float.MaxValue);
+                            Vector2 vMax = new Vector2(float.MinValue, float.MinValue);
+                            for (int vi = 0; vi < verts.Length; vi++)
+                            {
+                                Vector2 v = verts[vi];
+                                pos[vi] = new Vector3(v.x, v.y, 0f);
+                                if (v.x < vMin.x) vMin.x = v.x;
+                                if (v.y < vMin.y) vMin.y = v.y;
+                                if (v.x > vMax.x) vMax.x = v.x;
+                                if (v.y > vMax.y) vMax.y = v.y;
+                            }
+                            var idxArr = new int[tris.Length];
+                            for (int ti = 0; ti < tris.Length; ti++) idxArr[ti] = tris[ti];
+
+                            def.positions = pos;
+                            def.uvs = uvs;
+                            def.indices = idxArr;
+                            def.normals = Array.Empty<Vector3>();
+                            def.tangents = Array.Empty<Vector4>();
+                            def.material = mat;
+                            def.materialInst = mat;
+                            def.flipped = (tk2dSpriteDefinition.FlipMode)0;
+                            def.boundsData = new Vector3[] { new Vector3((vMin.x + vMax.x) * 0.5f, (vMin.y + vMax.y) * 0.5f, 0f), new Vector3(vMax.x - vMin.x, vMax.y - vMin.y, 0f) };
+                            Rect r = sp.rect;
+                            Vector2 sz = r.size / sp.pixelsPerUnit;
+                            Vector2 pv = sp.pivot / sp.pixelsPerUnit - sz * 0.5f;
+                            def.untrimmedBoundsData = new Vector3[] { new Vector3(-pv.x, -pv.y, 0f), new Vector3(sz.x, sz.y, 0f) };
+                            reseatedByName++;
+                        }
+
+                        // Populate Vespa.Boss.Drawings.seated so Drawings.SpriteOf(name) works
+                        try
+                        {
+                            var dt = _vespaOrigReseatMethod?.DeclaringType;
+                            var seatedField = dt?.GetField("seated", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                            if (seatedField?.GetValue(null) is Dictionary<string, Sprite> seatedDict)
+                            {
+                                foreach (var kv in spriteByName)
+                                    seatedDict[kv.Key] = kv.Value;
+                            }
+                        }
+                        catch { }
+                    }
+
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                        $"[MentorVespaBridge] Name-reseat probe '{coll.name}': matchedSprites={matchedSpritesCount}/{defNames.Count}, reseatedByName={reseatedByName}, sampleTex='{sampleMatchedTex}'");
+                }
+
+                var matList = new List<Material>();
+                var matInstList = new List<Material>();
+                var matIndex = new Dictionary<Material, int>();
+
+                int existingMats = Math.Max(coll.materials != null ? coll.materials.Length : 0, coll.materialInsts != null ? coll.materialInsts.Length : 0);
+                for (int i = 0; i < existingMats; i++)
+                {
+                    Material m = (coll.materials != null && i < coll.materials.Length) ? coll.materials[i] : null;
+                    Material mi = (coll.materialInsts != null && i < coll.materialInsts.Length) ? coll.materialInsts[i] : m;
+                    if (m == null) m = mi;
+                    matList.Add(m);
+                    matInstList.Add(mi);
+                    if (m != null && !matIndex.ContainsKey(m)) matIndex[m] = i;
+                    if (mi != null && !matIndex.ContainsKey(mi)) matIndex[mi] = i;
+                }
+
+                int fixedMatIds = 0;
+                int clearedFlips = 0;
+                var byName = new Dictionary<string, tk2dSpriteDefinition>(coll.spriteDefinitions.Length + 40, StringComparer.Ordinal);
+                for (int i = 0; i < coll.spriteDefinitions.Length; i++)
+                {
+                    var def = coll.spriteDefinitions[i];
+                    if (def == null) continue;
+                    if (!string.IsNullOrEmpty(def.name) && !byName.ContainsKey(def.name))
+                        byName[def.name] = def;
+
+                    Material targetMat = def.materialInst != null ? def.materialInst : def.material;
+                    if (targetMat != null)
+                    {
+                        bool matMatchesSlot = def.materialId >= 0 && def.materialId < matList.Count &&
+                                              (matList[def.materialId] == targetMat || matInstList[def.materialId] == targetMat);
+                        if (!matMatchesSlot)
+                        {
+                            if (!matIndex.TryGetValue(targetMat, out int idx))
+                            {
+                                idx = matList.Count;
+                                matList.Add(targetMat);
+                                matInstList.Add(targetMat);
+                                matIndex[targetMat] = idx;
+                            }
+                            def.materialId = idx;
+                            def.material = targetMat;
+                            def.materialInst = targetMat;
+                            fixedMatIds++;
+                        }
+
+                        if (def.flipped != (tk2dSpriteDefinition.FlipMode)0 && def.materialId > 0)
+                        {
+                            def.flipped = (tk2dSpriteDefinition.FlipMode)0;
+                            clearedFlips++;
+                        }
+                    }
+                }
+
+                if (fixedMatIds > 0 || matList.Count > 1)
+                {
+                    coll.materials = matList.ToArray();
+                    coll.materialInsts = matInstList.ToArray();
+                    var texList = new Texture[matList.Count];
+                    for (int i = 0; i < matList.Count; i++)
+                    {
+                        Texture t = (matList[i] != null) ? matList[i].mainTexture : null;
+                        if (t == null && coll.textures != null && i < coll.textures.Length)
+                            t = coll.textures[i];
+                        texList[i] = t;
+                    }
+                    coll.textures = texList;
+                    coll.allowMultipleAtlases = true;
+                }
+
+                var addedDefs = new List<tk2dSpriteDefinition>();
+                int addedSeated = 0;
+                for (int i = 0; i < _vespaSeatedSpecs.Length; i++)
+                {
+                    var spec = _vespaSeatedSpecs[i];
+                    if (byName.ContainsKey(spec.Name)) continue;
+                    if (!byName.TryGetValue(spec.From, out var src) || src == null || src.positions == null || src.uvs == null || src.indices == null)
+                        continue;
+
+                    var pos = new Vector3[src.positions.Length];
+                    float rad = spec.Turn * (Mathf.PI / 180f);
+                    float cos = Mathf.Cos(rad);
+                    float sin = Mathf.Sin(rad);
+                    Vector2 vMin = new Vector2(float.MaxValue, float.MaxValue);
+                    Vector2 vMax = new Vector2(float.MinValue, float.MinValue);
+
+                    for (int vi = 0; vi < src.positions.Length; vi++)
+                    {
+                        float rx = src.positions[vi].x - spec.Cx;
+                        float ry = src.positions[vi].y - spec.Cy;
+                        float nx = spec.Cx + cos * rx - sin * ry + spec.Dx;
+                        float ny = spec.Cy + sin * rx + cos * ry + spec.Dy;
+                        pos[vi] = new Vector3(nx, ny, src.positions[vi].z);
+                        if (nx < vMin.x) vMin.x = nx;
+                        if (ny < vMin.y) vMin.y = ny;
+                        if (nx > vMax.x) vMax.x = nx;
+                        if (ny > vMax.y) vMax.y = ny;
+                    }
+
+                    Vector3 bCenter = new Vector3((vMin.x + vMax.x) * 0.5f, (vMin.y + vMax.y) * 0.5f, 0f);
+                    Vector3 bSize = new Vector3(vMax.x - vMin.x, vMax.y - vMin.y, 0f);
+
+                    var clone = new tk2dSpriteDefinition
+                    {
+                        name = spec.Name,
+                        positions = pos,
+                        uvs = (Vector2[])src.uvs.Clone(),
+                        indices = (int[])src.indices.Clone(),
+                        normals = src.normals != null ? (Vector3[])src.normals.Clone() : new Vector3[0],
+                        tangents = src.tangents != null ? (Vector4[])src.tangents.Clone() : new Vector4[0],
+                        material = src.material,
+                        materialInst = src.materialInst,
+                        materialId = src.materialId,
+                        flipped = src.flipped,
+                        texelSize = src.texelSize,
+                        boundsData = new Vector3[] { bCenter, bSize },
+                        untrimmedBoundsData = new Vector3[] { bCenter, bSize }
+                    };
+                    addedDefs.Add(clone);
+                    byName[spec.Name] = clone;
+                    addedSeated++;
+                }
+
+                int addedExtra = 0;
+                for (int i = 0; i < _vespaExtraAliases.Length; i++)
+                {
+                    var (extraName, fallbackFrom) = _vespaExtraAliases[i];
+                    if (byName.ContainsKey(extraName)) continue;
+                    if (!byName.TryGetValue(fallbackFrom, out var src) || src == null || src.positions == null || src.uvs == null || src.indices == null)
+                        continue;
+
+                    var clone = new tk2dSpriteDefinition
+                    {
+                        name = extraName,
+                        positions = (Vector3[])src.positions.Clone(),
+                        uvs = (Vector2[])src.uvs.Clone(),
+                        indices = (int[])src.indices.Clone(),
+                        normals = src.normals != null ? (Vector3[])src.normals.Clone() : new Vector3[0],
+                        tangents = src.tangents != null ? (Vector4[])src.tangents.Clone() : new Vector4[0],
+                        material = src.material,
+                        materialInst = src.materialInst,
+                        materialId = src.materialId,
+                        flipped = src.flipped,
+                        texelSize = src.texelSize,
+                        boundsData = src.boundsData != null ? (Vector3[])src.boundsData.Clone() : new Vector3[2],
+                        untrimmedBoundsData = src.untrimmedBoundsData != null ? (Vector3[])src.untrimmedBoundsData.Clone() : new Vector3[2]
+                    };
+                    addedDefs.Add(clone);
+                    byName[extraName] = clone;
+                    addedExtra++;
+                }
+
+                if (addedDefs.Count > 0)
+                {
+                    var allDefs = new List<tk2dSpriteDefinition>(coll.spriteDefinitions.Length + addedDefs.Count);
+                    allDefs.AddRange(coll.spriteDefinitions);
+                    allDefs.AddRange(addedDefs);
+                    coll.spriteDefinitions = allDefs.ToArray();
+                    coll.spriteNameLookupDict = null;
+                    coll.InitDictionary();
+                }
+
+                if (_vespaReseatFixedCollections.Add(coll.GetInstanceID()) || fixedMatIds > 0 || addedDefs.Count > 0)
+                {
+                    SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                        $"[MentorVespaBridge] Post-Reseat fixed '{coll.name}': matIds={fixedMatIds}, clearedFlips={clearedFlips}, mats={coll.materials?.Length ?? 0}, addedSeated={addedSeated}, addedExtra={addedExtra}, totalDefs={coll.spriteDefinitions.Length}");
+
+                    // Audit all spriteDefinitions for null materials or wide UVs on large atlases
+                    int nullMats = 0;
+                    int wideLarge = 0;
+                    var auditNotes = new List<string>(10);
+                    for (int i = 0; i < coll.spriteDefinitions.Length; i++)
+                    {
+                        var d = coll.spriteDefinitions[i];
+                        if (d == null) continue;
+                        Material dm = d.materialInst != null ? d.materialInst : d.material;
+                        if (dm == null)
+                        {
+                            nullMats++;
+                            if (auditNotes.Count < 10) auditNotes.Add($"nullMat:{d.name}(id={i})");
+                            continue;
+                        }
+                        Texture dt = dm.mainTexture;
+                        if (dt != null && (dt.width >= 1024 || dt.height >= 1024) && d.uvs != null && d.uvs.Length > 0)
+                        {
+                            float u0 = float.MaxValue, u1 = float.MinValue, v0 = float.MaxValue, v1 = float.MinValue;
+                            for (int ui = 0; ui < d.uvs.Length; ui++)
+                            {
+                                Vector2 uv = d.uvs[ui];
+                                if (uv.x < u0) u0 = uv.x;
+                                if (uv.x > u1) u1 = uv.x;
+                                if (uv.y < v0) v0 = uv.y;
+                                if (uv.y > v1) v1 = uv.y;
+                            }
+                            float us = u1 - u0, vs = v1 - v0;
+                            if (us > 0.30f || vs > 0.30f)
+                            {
+                                wideLarge++;
+                                if (auditNotes.Count < 10) auditNotes.Add($"wide:{d.name}(matId={d.materialId},tex={dt.name},uv={us:F2}x{vs:F2})");
+                            }
+                        }
+                    }
+                    if (nullMats > 0 || wideLarge > 0)
+                    {
+                        SilksongMobileAPIPlugin.LogDiagnosticWarn(
+                            $"[MentorVespaBridge] Reseat audit '{coll.name}': nullMats={nullMats}, wideLarge={wideLarge}, samples=[{string.Join(", ", auditNotes)}]");
+                    }
+                }
+
+                if (!isInst && coll.inst != null && !ReferenceEquals(coll.inst, coll))
+                {
+                    VespaDrawingsReseat_Postfix(coll.inst, true);
+                }
+            }
+            catch (Exception ex)
+            {
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[MentorVespaBridge] VespaDrawingsReseat_Postfix warning: {ex.Message}");
+            }
         }
 
         /// <summary>
@@ -13239,10 +14607,13 @@ namespace SilksongMobileAPI
                     "HealthManager",
                     "TestGameObjectActivator",
                     "VentRegion",
-                    "HeroTouchForce"
+                    "HeroTouchForce",
+                    "BlurPlane",
+                    "FadeAudioOnAwake",
+                    "WalkerV2"
                 };
-                // Do NOT hook "Update" on PlayMakerFSM, HealthManager, etc. (avoids thousands of per-frame native trampoline crossings);
-                // only hook "Update" on GradeMarker so additive extraction scenes cannot run uninitialized GradeMarker.Update().
+                // Do NOT hook "Update" on PlayMakerFSM, etc. (avoids thousands of per-frame native trampoline crossings);
+                // only hook "Update" on specific components that can NRE in additive extraction scenes.
                 string[] guardMethodNames = new[] { "Awake", "OnAwake", "OnEnable", "Start", "OnStart", "OnDisable", "Update" };
                 foreach (var tn in guardTypeNames)
                 {
@@ -13250,7 +14621,7 @@ namespace SilksongMobileAPI
                     if (t == null) continue;
                     foreach (var mn in guardMethodNames)
                     {
-                        if (mn == "Update" && tn != "GradeMarker" && tn != "HealthManager")
+                        if (mn == "Update" && tn != "GradeMarker" && tn != "HealthManager" && tn != "HeroTouchForce" && tn != "FadeAudioOnAwake")
                             continue;
                         var mi = t.GetMethod(mn, MFlags);
                         if (mi == null && t.BaseType != null && t.BaseType.IsGenericType &&
