@@ -1,15 +1,15 @@
 {
-  "Name": "IRIS v2.9.9.6",
+  "Name": "IRIS v2.9.9.7",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "e82b5bc8e61441c5f284de240bb67a88c47e9009fa458dbd0379640d10e8f155",
-  "Version": "2.9.9.6",
+  "Sha256": "426e36ff8657bea360c1be547fd7f61ef626b083de6e1ce659ef6f43ad1f21a5",
+  "Version": "2.9.9.7",
   "Highlights": [
-    "Fixed Pharloom Fishing map pins and Map Key legend not appearing on Android (dispatches inlined GameMap.SetMapManager postfixes from InventoryMapManager.EnsureGameMapSpawned)",
-    "Fixed HK Dream Boss particles rendering as black boxes (captures native Android additive/screen shaders across Silksong scenes + luminance-to-alpha fallback for pooled/scene additive materials)",
-    "Fixed infinite loading screen when dying/exiting a direct HK boss fight while the saved bench is in Godhome (GG_Atrium / GG_Workshop)",
-    "Auto-downloads Android-compatible AssetHelper.dll from GitHub (SHA-256 verified) whenever an installed or hot-loaded PC mod requires Silksong.AssetHelper and it is missing"
+    "Fixed infinite loading screen and frozen controls when exiting Godhome back to the normal Silksong world",
+    "Fixed infinite loading screen when dying to direct HK bosses launched from Godhome",
+    "Fixed HK Dream Boss particles rendering as black boxes on Android",
+    "Fixed Pharloom Fishing map pins and Map Key legend not showing up on the map"
   ]
 }

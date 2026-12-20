@@ -18412,6 +18412,62 @@ namespace SilksongMobileAPI
                    string.Equals(sceneName, "GG_Atrium_Roof", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static bool HasNativeSilksongAddressablesScene(string sceneName)
+        {
+            if (string.IsNullOrEmpty(sceneName)) return false;
+            try
+            {
+                string key = sceneName.StartsWith("Scenes/", StringComparison.OrdinalIgnoreCase)
+                    ? sceneName
+                    : ("Scenes/" + sceneName);
+                foreach (var locator in UnityEngine.AddressableAssets.Addressables.ResourceLocators)
+                {
+                    if (locator == null || string.Equals(locator.LocatorId, "IRIS.HkCoreSceneLocator", StringComparison.Ordinal))
+                        continue;
+                    if (locator.Locate(key, typeof(SceneInstance), out var locs) && locs != null && locs.Count > 0)
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool IsGodhomeExitToSilksongTarget(string sceneName)
+        {
+            if (string.IsNullOrEmpty(sceneName)) return false;
+            return string.Equals(sceneName, "GG_Waterways", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(sceneName, "GG_Pipeway", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(sceneName, "GG_Unlock_Wastes", StringComparison.OrdinalIgnoreCase) ||
+                   !sceneName.StartsWith("GG_", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string ResolveSafeSilksongExitScene(PlayerData pd, out string benchMarker)
+        {
+            benchMarker = null;
+            if (!string.IsNullOrEmpty(_savedBenchScene) && !IsHkCoreSceneKey(_savedBenchScene, out _) && HasNativeSilksongAddressablesScene(_savedBenchScene))
+            {
+                benchMarker = _savedBenchMarker;
+                return _savedBenchScene;
+            }
+            if (!string.IsNullOrEmpty(_directHkReturnScene) && !IsHkCoreSceneKey(_directHkReturnScene, out _) && HasNativeSilksongAddressablesScene(_directHkReturnScene))
+                return _directHkReturnScene;
+            if (pd != null && !string.IsNullOrEmpty(pd.respawnScene) && !IsHkCoreSceneKey(pd.respawnScene, out _) && HasNativeSilksongAddressablesScene(pd.respawnScene))
+            {
+                benchMarker = pd.respawnMarkerName;
+                return pd.respawnScene;
+            }
+            if (pd != null && !string.IsNullOrEmpty(pd.dreamReturnScene) && !IsHkCoreSceneKey(pd.dreamReturnScene, out _) && HasNativeSilksongAddressablesScene(pd.dreamReturnScene))
+                return pd.dreamReturnScene;
+
+            string[] fallbacks = { "Belltown", "Bonetown", "Tut_01", "Bellway_08" };
+            for (int i = 0; i < fallbacks.Length; i++)
+            {
+                if (HasNativeSilksongAddressablesScene(fallbacks[i]))
+                    return fallbacks[i];
+            }
+            return null;
+        }
+
         /// <summary>Fallback coroutine returning Hornet to GG_Workshop if a statue boss's dream-return stalls.</summary>
         private static IEnumerator CoEnsureStatueDreamReturnFallback(string bossSceneName, string returnGate, int token)
         {
@@ -19009,6 +19065,79 @@ namespace SilksongMobileAPI
                     }
                 }
 
+                // Universal Missing-Scene / Godhome Exit Guard:
+                // Prevents infinite loading screens (InvalidKeyException) when exiting Godhome via GG_Waterways
+                // after loading directly into GG_Atrium from Menu_Title, or when entering any unpacked HK1/GG_* scene.
+                if (info != null && !string.IsNullOrEmpty(info.SceneName))
+                {
+                    string activeScene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name ?? "";
+                    string dstScene = info.SceneName;
+                    if (IsHkCoreSceneKey(activeScene, out _) &&
+                        !IsHkCoreSceneKey(dstScene, out _) &&
+                        !string.Equals(dstScene, "Menu_Title", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(dstScene, "Quit_To_Menu", StringComparison.OrdinalIgnoreCase) &&
+                        !Application.CanStreamedLevelBeLoaded(dstScene) &&
+                        !HasNativeSilksongAddressablesScene(dstScene))
+                    {
+                        var pd = __instance != null ? __instance.playerData : PlayerData.instance;
+                        if (IsGodhomeExitToSilksongTarget(dstScene))
+                        {
+                            string safeSilksongScene = ResolveSafeSilksongExitScene(pd, out string safeMarker);
+                            if (!string.IsNullOrEmpty(safeSilksongScene))
+                            {
+                                RestoreDirectHkBindings();
+                                _directHkSessionActive = false;
+                                _activePantheonScenes = null;
+                                _activePantheonIndex = -1;
+                                _directHkBenchReturnUntilRealtime = 0f;
+                                try
+                                {
+                                    var hcExit = HeroController.instance;
+                                    if (hcExit != null)
+                                        hcExit.EnterWithoutInput(false);
+                                }
+                                catch { }
+                                info.SceneName = safeSilksongScene;
+                                info.SceneResourceLocation = null;
+                                info.AlwaysUnloadUnusedAssets = true;
+                                info.WaitForSceneTransitionCameraFade = true;
+                                info.PreventCameraFadeOut = false;
+                                if (!string.IsNullOrEmpty(safeMarker))
+                                {
+                                    info.EntryGateName = safeMarker;
+                                    if (__instance != null) __instance.RespawningHero = true;
+                                }
+                                else
+                                {
+                                    info.EntryGateName = "left1";
+                                    if (__instance != null) __instance.RespawningHero = false;
+                                }
+                                if (SilksongMobileAPIPlugin.Instance != null)
+                                    SilksongMobileAPIPlugin.Instance.StartCoroutine(EnsureBenchReturnFadeInCoroutine(safeSilksongScene));
+                                SilksongMobileAPIPlugin.LogDiagnosticAlways($"[GodhomeExitGuard] Redirected missing Godhome exit '{activeScene}' -> '{dstScene}' to native Silksong scene '{safeSilksongScene}' (gate='{info.EntryGateName}').");
+                                return true;
+                            }
+                        }
+                        else if (IsHkCoreSceneKey("GG_Atrium", out _))
+                        {
+                            EnsureHkCoreAddressablesSceneBridgeRegistered();
+                            try
+                            {
+                                var hcExit = HeroController.instance;
+                                if (hcExit != null)
+                                    hcExit.EnterWithoutInput(false);
+                            }
+                            catch { }
+                            info.SceneName = "GG_Atrium";
+                            info.SceneResourceLocation = null;
+                            info.EntryGateName = "door_dreamEnter";
+                            info.AlwaysUnloadUnusedAssets = true;
+                            SilksongMobileAPIPlugin.LogDiagnosticAlways($"[GodhomeExitGuard] Redirected unpacked HK scene '{activeScene}' -> '{dstScene}' back to 'GG_Atrium'.");
+                            return true;
+                        }
+                    }
+                }
+
                 bool returning = _directHkSessionActive || Time.realtimeSinceStartup < _directHkBenchReturnUntilRealtime;
                 if (!returning || info == null || string.IsNullOrEmpty(info.SceneName)) return true;
                 // When dying or exiting a direct-launched HK1 boss/pantheon, HkCore/Godhome tries to send Hornet to GG_Atrium or GG_Workshop (which OOM-kills 6 GB phones).
@@ -19222,7 +19351,7 @@ namespace SilksongMobileAPI
             }
         }
 
-        /// <summary>Ensures the screen fades back in cleanly after returning to a Silksong bench from HK1.</summary>
+        /// <summary>Ensures the screen fades back in and Hornet's controls/input unlock cleanly after returning to a Silksong scene from HK1/Godhome.</summary>
         private static IEnumerator EnsureBenchReturnFadeInCoroutine(string benchScene)
         {
             float start = Time.realtimeSinceStartup;
@@ -19230,23 +19359,96 @@ namespace SilksongMobileAPI
             {
                 if (string.Equals(UnityEngine.SceneManagement.SceneManager.GetActiveScene().name, benchScene, StringComparison.OrdinalIgnoreCase))
                     break;
-                yield return new WaitForSeconds(0.25f);
+                yield return new WaitForSecondsRealtime(0.25f);
             }
-            yield return new WaitForSeconds(0.5f);
+            // Wait briefly for EnterScene / Respawn transition to settle (capped at 3s) before restoring control.
+            float transStart = Time.realtimeSinceStartup;
+            while (Time.realtimeSinceStartup - transStart < 3f)
+            {
+                var gmWait = GameManager.instance;
+                if (gmWait == null || !gmWait.IsInSceneTransition)
+                    break;
+                yield return new WaitForSecondsRealtime(0.2f);
+            }
+            yield return new WaitForSecondsRealtime(0.5f);
+            string activeNow = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name ?? "";
+            if (!string.Equals(activeNow, benchScene, StringComparison.OrdinalIgnoreCase))
+                yield break;
             try
             {
                 var gm = GameManager.instance;
-                if (gm != null) gm.FadeSceneIn();
+                if (gm != null)
+                {
+                    if (gm.IsInSceneTransition)
+                    {
+                        try { gm.IsInSceneTransition = false; } catch { }
+                    }
+                    if (!gm.HasFinishedEnteringScene)
+                    {
+                        try { gm.FinishedEnteringScene(); } catch { }
+                    }
+                    if (gm.GameState != GlobalEnums.GameState.PLAYING)
+                    {
+                        try { gm.SetState(GlobalEnums.GameState.PLAYING); } catch { }
+                    }
+                    try { gm.FadeSceneIn(); } catch { }
+                }
+                var pd = gm != null ? gm.playerData : PlayerData.instance;
+                if (pd != null && pd.disablePause)
+                    pd.disablePause = false;
+
+                var ih = InputHandler.Instance;
+                if (ih != null)
+                {
+                    try { ih.AllowPause(); } catch { }
+                    try { ih.StartAcceptingInput(); } catch { }
+                    try { ih.PlayingInput(); } catch { }
+                }
+
                 var hc = HeroController.instance;
+                bool benchFsmActiveResting = false;
                 if (hc != null)
                 {
-                    hc.RegainControl();
-                    hc.StartAnimationControl();
+                    try { hc.EnterWithoutInput(false); } catch { }
+                    if (hc.cState != null)
+                        hc.cState.transitioning = false;
+                    hc.HeroLockState = default;
+
+                    bool atBench = pd != null && pd.atBench;
+                    if (atBench && PlayMakerFSM.FsmList != null)
+                    {
+                        for (int fi = 0; fi < PlayMakerFSM.FsmList.Count; fi++)
+                        {
+                            var fsm = PlayMakerFSM.FsmList[fi];
+                            if (fsm == null || !fsm.isActiveAndEnabled) continue;
+                            if (!string.Equals(fsm.FsmName, "Bench Control", StringComparison.Ordinal)) continue;
+                            string st = fsm.ActiveStateName ?? "";
+                            if (st.IndexOf("Rest", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                benchFsmActiveResting = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (atBench && benchFsmActiveResting)
+                    {
+                        try { hc.AcceptInput(); } catch { }
+                    }
+                    else
+                    {
+                        if (pd != null && pd.atBench)
+                            pd.atBench = false;
+                        try { hc.RegainControl(); } catch { }
+                        try { hc.StartAnimationControl(); } catch { }
+                        try { hc.AcceptInput(); } catch { }
+                    }
                 }
                 RestoreHornetPhysicsAndGravitySafe("bench-return-fade", false);
                 var camCtrl = GameCameras.instance?.cameraController;
                 if (camCtrl != null) camCtrl.PositionToHero(true);
-                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[HkCoreSceneBridge] Bench return fade-in & control restored in '{UnityEngine.SceneManagement.SceneManager.GetActiveScene().name}'.");
+                SilksongMobileAPIPlugin.LogDiagnosticAlways(
+                    $"[HkCoreSceneBridge] Return fade-in & controls restored in '{activeNow}' (gmState={(gm != null ? gm.GameState.ToString() : "null")}, inTrans={(gm != null && gm.IsInSceneTransition)}, input={(hc != null && hc.acceptingInput)}, ihInput={(ih != null && ih.acceptingInput)}, relinq={(hc != null && hc.controlReqlinquished)}, enterNoInput={(hc != null && hc.enterWithoutInput)}, benchRest={benchFsmActiveResting}).");
             }
             catch { }
         }
