@@ -24,7 +24,7 @@ On-device compatibility layer for running PC BepInEx, Harmony, and MonoMod mods 
 
 ## AI Disclosure
 
-- **AI tools used**: Gemini Neon in task mode.
+- **AI tools used**: Gemini Neon in task mode, Gemini Helium.
 - **What AI helped with**: code, debugging, and README.
 - **What I did myself**: testing only.
 
@@ -92,6 +92,9 @@ adb pull /storage/emulated/0/Android/data/com.game.silksong/files/BepInEx/ModLog
 
 - P2 softlock at Mantis Lords.
 - Mantis Lords and Sisters of Battle not ending properly.
+- Grey Prince Zote not appearing in P3.
+- Sometimes Pantheon gates are not unlocked when entering Godhome using the Run button; in that case, edit the JSON file to unlock them.
+- Installing the mobile port of the Relax Mode mod causes the game to crash with IRIS.
 - `HkCore` / `HkBossLoader` out-of-memory crashes on low-RAM Android devices (mitigated by `BossFixes.HkLowRamMode`, enabled by default; off-device ASTC/ETC2 bundle compression recommended for 3–4 GB phones).
 
 See [CHANGELOG.md](CHANGELOG.md) for release history and [Issues](https://github.com/loreMx0/SilksongMobileAPI/issues) to track or report bugs.
