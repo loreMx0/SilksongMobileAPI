@@ -2,9 +2,9 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>IRIS</AssemblyName>
-    <Version>2.9.8.81</Version>
+    <Version>2.9.9.8</Version>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>2.9.8.81</FileVersion>
+    <FileVersion>2.9.9.8</FileVersion>
     <LangVersion>latest</LangVersion>
     <NuGetAudit>false</NuGetAudit>
     <Nullable>disable</Nullable>

@@ -201,13 +201,16 @@ namespace SilksongMobileAPI
             if (tex == null) return Array.Empty<ushort>();
             try
             {
-                byte[] raw = tex.GetRawTextureData();
-                if (raw != null && raw.Length >= 2)
+                if (mipLevel == 0 && tex.format == UnityEngine.TextureFormat.RGBAHalf)
                 {
-                    int count = raw.Length / 2;
-                    var result = new ushort[count];
-                    Buffer.BlockCopy(raw, 0, result, 0, count * 2);
-                    return result;
+                    byte[] raw = tex.GetRawTextureData();
+                    if (raw != null && raw.Length >= 2)
+                    {
+                        int count = raw.Length / 2;
+                        var result = new ushort[count];
+                        Buffer.BlockCopy(raw, 0, result, 0, count * 2);
+                        return result;
+                    }
                 }
             }
             catch { }

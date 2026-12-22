@@ -2,6 +2,12 @@
 
 All notable updates to IRIS (Silksong Mobile PC Mod Compatibility API).
 
+## [v2.9.9.8] - 2026-12-21
+- **Safer in-game IRIS updates:** The updater now requires HTTPS from official GitHub hosts, verifies `plugin.json` and the SHA-256 checksum before replacing `IRIS.dll`, checks that the downloaded version still matches, and re-verifies the saved file before swapping it in.
+- **Safer mod downloads and ZIP imports:** Online mod installs and manual ZIP/DLL imports now sanitize folder names, block core folders like `00_IRIS`, enforce zip-bomb size limits, strip incompatible PC native DLLs before hot-loading, and extract to a temporary folder before touching an existing mod.
+- **Fixed texture pixel reads for non-half-float textures:** Mods reading texture pixel data as half-floats now only copy raw bytes when the texture is actually `RGBAHalf`, falling back cleanly to color conversion otherwise.
+- **Version alignment & cleanup:** Synced version metadata to `v2.9.9.8` across the plugin, project file, cache tag, and README, and removed an unreachable duplicate reflection rewrite rule in the Cecil core.
+
 ## [v2.9.9.7] - 2026-12-20
 - **Fixed infinite loading screen when leaving Godhome:** Exiting Godhome (for example through the Royal Waterways exit) after loading straight into Godhome from the title screen now cleanly takes you back to your Silksong world instead of hanging forever.
 - **Fixed frozen controls after leaving Godhome:** Hornet now regains full movement, attack, dash, and pause controls immediately after returning to the normal Silksong world.

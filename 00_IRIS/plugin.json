@@ -1,15 +1,15 @@
 {
-  "Name": "IRIS v2.9.9.7",
+  "Name": "IRIS v2.9.9.8",
   "Description": "IRIS \u2014 Runtime Cecil IL Rewriter + HybridCLR Dynamic Hook Adapter + PlayMaker FSM & Prepatcher Bridge for Silksong Mobile.",
   "EntryDLL": "IRIS.dll",
   "DepDLLs": [],
   "DepPlugins": [],
-  "Sha256": "426e36ff8657bea360c1be547fd7f61ef626b083de6e1ce659ef6f43ad1f21a5",
-  "Version": "2.9.9.7",
+  "Sha256": "029c6858552c0bb1a5debf44eb7ac10e32f17c5d2006d42288cb2ed9ce677767",
+  "Version": "2.9.9.8",
   "Highlights": [
-    "Fixed infinite loading screen and frozen controls when exiting Godhome back to the normal Silksong world",
-    "Fixed infinite loading screen when dying to direct HK bosses launched from Godhome",
-    "Fixed HK Dream Boss particles rendering as black boxes on Android",
-    "Fixed Pharloom Fishing map pins and Map Key legend not showing up on the map"
+    "Hardened in-game IRIS updater with HTTPS GitHub host checks, fail-closed SHA-256 verification, and disk re-hashing before swap",
+    "Hardened mod downloads and manual ZIP/DLL imports against path traversal, core folder overwrites, zip bombs, and incompatible native PC DLLs",
+    "Fixed texture half-float pixel reads for non-RGBAHalf textures",
+    "Aligned version metadata to v2.9.9.8 and removed an unreachable duplicate Cecil reflection rule"
   ]
 }

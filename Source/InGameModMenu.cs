@@ -877,7 +877,106 @@ namespace SilksongMobileAPI
         /// Strips native (unmanaged x86_64 C/C++) DLLs from an extracted mod directory and fails
         /// validation if no managed .NET plugin DLLs remain.
         /// </summary>
-        private static bool ValidateExtractedModCompatibility(string targetDir, out string failReason)
+        internal static string SanitizeModFolderSegment(string raw, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return fallback;
+            string cleaned = System.Text.RegularExpressions.Regex.Replace(raw.Trim(), @"[^a-zA-Z0-9._-]", "_");
+            while (cleaned.Contains(".."))
+                cleaned = cleaned.Replace("..", "_");
+            cleaned = cleaned.Trim('.', '_', ' ');
+            if (string.IsNullOrWhiteSpace(cleaned) || cleaned == "." || cleaned == "..")
+                return fallback;
+            return cleaned;
+        }
+
+        internal static bool IsProtectedCoreFolderName(string dirName)
+        {
+            if (string.IsNullOrWhiteSpace(dirName)) return true;
+            string n = dirName.Trim();
+            if (n == "." || n == "..") return true;
+            return string.Equals(n, "00_IRIS", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(n, "IRIS", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(n, "BepInEx", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(n, "plugins", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(n, "core", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(n, "patchers", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(n, "config", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(n, "cache", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool TryBuildSafePluginSubdir(string pluginsRoot, string folderName, out string safeFullPath, out string error)
+        {
+            safeFullPath = null;
+            error = "";
+            if (string.IsNullOrWhiteSpace(pluginsRoot))
+            {
+                error = "Plugin root directory is not configured.";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(folderName) ||
+                folderName.IndexOf('/') >= 0 ||
+                folderName.IndexOf('\\') >= 0 ||
+                folderName.IndexOf(':') >= 0 ||
+                folderName.Contains(".."))
+            {
+                error = "Invalid mod folder name.";
+                return false;
+            }
+            if (IsProtectedCoreFolderName(folderName))
+            {
+                error = $"Refused to overwrite protected folder '{folderName}'.";
+                return false;
+            }
+            try
+            {
+                string fullRoot = Path.GetFullPath(pluginsRoot);
+                string rootTrimmed = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string rootWithSep = rootTrimmed + Path.DirectorySeparatorChar;
+                string candidate = Path.GetFullPath(Path.Combine(rootTrimmed, folderName));
+                string candTrimmed = candidate.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!candTrimmed.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(candTrimmed, rootTrimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "Refused mod installation outside the plugins directory.";
+                    return false;
+                }
+                safeFullPath = candTrimmed;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"Invalid target path: {ex.Message}";
+                return false;
+            }
+        }
+
+        internal static void ReplaceDirectoryFromStaging(string stagingDir, string targetDir)
+        {
+            string backupDir = null;
+            if (Directory.Exists(targetDir))
+            {
+                backupDir = targetDir + ".old_" + DateTime.UtcNow.Ticks;
+                Directory.Move(targetDir, backupDir);
+            }
+            try
+            {
+                Directory.Move(stagingDir, targetDir);
+            }
+            catch
+            {
+                if (!string.IsNullOrEmpty(backupDir) && Directory.Exists(backupDir) && !Directory.Exists(targetDir))
+                {
+                    try { Directory.Move(backupDir, targetDir); } catch { }
+                }
+                throw;
+            }
+            if (!string.IsNullOrEmpty(backupDir) && Directory.Exists(backupDir))
+            {
+                try { Directory.Delete(backupDir, true); } catch { }
+            }
+        }
+
+        internal static bool ValidateExtractedModCompatibility(string targetDir, out string failReason)
         {
             failReason = "";
             try
@@ -1328,37 +1427,58 @@ namespace SilksongMobileAPI
                 GlobalStatusMessage = $"Extracting {curPkg.DisplayTitle}...";
                 yield return null;
 
-                string targetDir = Path.Combine(Paths.PluginPath, $"{curPkg.Author}-{curPkg.PackageName}-{curPkg.Version}");
+                string safeAuthor = SanitizeModFolderSegment(curPkg.Author, "UnknownAuthor");
+                string safePkgName = SanitizeModFolderSegment(curPkg.PackageName, "Mod");
+                string safeVer = SanitizeModFolderSegment(curPkg.Version, "1.0.0");
+                string folderName = $"{safeAuthor}-{safePkgName}-{safeVer}";
+                string targetDir = null;
                 bool extractSuccess = false;
                 string extractError = "";
+                string installStagingDir = null;
 
                 try
                 {
                     Directory.CreateDirectory(Paths.PluginPath);
-                    if (Directory.Exists(targetDir)) Directory.Delete(targetDir, true);
-                    Directory.CreateDirectory(targetDir);
-
-                    ExtractZipBytesSafe(zipBytes, targetDir);
-                    if (!ValidateExtractedModCompatibility(targetDir, out string compatErr))
+                    if (!TryBuildSafePluginSubdir(Paths.PluginPath, folderName, out targetDir, out string pathErr))
                     {
-                        try { Directory.Delete(targetDir, true); } catch (System.Exception __apiEx_9) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L1037", __apiEx_9); }
-                        curPkg.IsCompatible = false;
-                        curPkg.CompatibilityReason = compatErr;
-                        curPkg.InstallStatus = "Incompatible";
-                        extractError = compatErr;
+                        extractError = pathErr;
                         extractSuccess = false;
                     }
                     else
                     {
-                        WriteModCreditsFile(targetDir, curPkg.DisplayTitle, curPkg.Author);
-                        SilksongMobileAPIPlugin.PreOrganizeTopLevelPcModDlls();
-                        extractSuccess = true;
+                        installStagingDir = targetDir + ".install_tmp_" + DateTime.UtcNow.Ticks;
+                        Directory.CreateDirectory(installStagingDir);
+
+                        ExtractZipBytesSafe(zipBytes, installStagingDir);
+                        if (!ValidateExtractedModCompatibility(installStagingDir, out string compatErr))
+                        {
+                            curPkg.IsCompatible = false;
+                            curPkg.CompatibilityReason = compatErr;
+                            curPkg.InstallStatus = "Incompatible";
+                            extractError = compatErr;
+                            extractSuccess = false;
+                        }
+                        else
+                        {
+                            WriteModCreditsFile(installStagingDir, curPkg.DisplayTitle, curPkg.Author);
+                            ReplaceDirectoryFromStaging(installStagingDir, targetDir);
+                            installStagingDir = null;
+                            SilksongMobileAPIPlugin.PreOrganizeTopLevelPcModDlls();
+                            extractSuccess = true;
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
                     extractError = ex.Message;
                     SilksongMobileAPIPlugin.LogDiagnosticError($"[ModManager] Extraction error for {curPkg.PackageName}: {ex}");
+                }
+                finally
+                {
+                    if (!string.IsNullOrEmpty(installStagingDir) && Directory.Exists(installStagingDir))
+                    {
+                        try { Directory.Delete(installStagingDir, true); } catch (System.Exception __apiEx_9) { SilksongMobileAPI.SilksongMobileAPIPlugin.LogApiCatch("InGameModMenu", "L1037", __apiEx_9); }
+                    }
                 }
 
                 if (!extractSuccess)
@@ -3031,69 +3151,128 @@ namespace SilksongMobileAPI
 
                         string ext = (Path.GetExtension(pickedPath) ?? "").ToLowerInvariant();
                         string rawBase = Path.GetFileNameWithoutExtension(pickedPath) ?? "ImportedMod";
-                        string safeName = System.Text.RegularExpressions.Regex.Replace(rawBase, @"[^a-zA-Z0-9._-]", "_");
-                        if (string.IsNullOrWhiteSpace(safeName)) safeName = "ImportedMod";
+                        string safeName = InGameModManager.SanitizeModFolderSegment(rawBase, "ImportedMod");
+                        if (InGameModManager.IsProtectedCoreFolderName(safeName))
+                            safeName = "Mod_" + safeName;
 
                         string targetModDir;
                         if (ext == ".zip")
                         {
-                            using (var archive = ZipFile.OpenRead(pickedPath))
+                            const long MaxImportZipFileBytes = 512L * 1024L * 1024L;
+                            var fi = new FileInfo(pickedPath);
+                            if (fi.Length <= 0 || fi.Length > MaxImportZipFileBytes)
                             {
-                                // Detect whether all valid entries share a single top-level directory
-                                string singleTopDir = null;
-                                bool hasMultipleOrRootFiles = false;
-                                foreach (var entry in archive.Entries)
+                                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[NativeModMenu] Rejected mod ZIP '{Path.GetFileName(pickedPath)}' (size {fi.Length} bytes exceeds safety limit).");
+                                if (InGameModManager.Instance != null)
+                                    InGameModManager.Instance.GlobalStatusMessage = "Import rejected: ZIP file too large or empty.";
+                                return;
+                            }
+
+                            byte[] zipBytes = File.ReadAllBytes(pickedPath);
+                            string importStaging = Path.Combine(pluginsRoot, ".import_tmp_" + DateTime.UtcNow.Ticks);
+                            try
+                            {
+                                Directory.CreateDirectory(importStaging);
+                                InGameModManager.ExtractZipBytesSafe(zipBytes, importStaging);
+
+                                // Remove macOS metadata clutter if present
+                                string macOsxDir = Path.Combine(importStaging, "__MACOSX");
+                                if (Directory.Exists(macOsxDir))
                                 {
-                                    string norm = (entry.FullName ?? "").Replace('\\', '/').TrimStart('/');
-                                    if (string.IsNullOrEmpty(norm) || norm.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase)) continue;
-                                    int slash = norm.IndexOf('/');
-                                    if (slash <= 0)
+                                    try { Directory.Delete(macOsxDir, true); } catch { }
+                                }
+                                foreach (string dsFile in Directory.GetFiles(importStaging, ".DS_Store", SearchOption.AllDirectories))
+                                {
+                                    try { File.Delete(dsFile); } catch { }
+                                }
+
+                                // If the archive contained a single safe top-level directory and no root files, promote it
+                                string sourceToCommit = importStaging;
+                                string chosenFolder = safeName;
+                                string[] rootFiles = Directory.GetFiles(importStaging);
+                                string[] rootDirs = Directory.GetDirectories(importStaging);
+                                if (rootFiles.Length == 0 && rootDirs.Length == 1)
+                                {
+                                    string topDirName = Path.GetFileName(rootDirs[0]);
+                                    if (!string.IsNullOrEmpty(topDirName) &&
+                                        !InGameModManager.IsProtectedCoreFolderName(topDirName) &&
+                                        topDirName != "." && topDirName != "..")
                                     {
-                                        hasMultipleOrRootFiles = true;
-                                        break;
+                                        string sanitizedTop = InGameModManager.SanitizeModFolderSegment(topDirName, safeName);
+                                        if (!InGameModManager.IsProtectedCoreFolderName(sanitizedTop))
+                                        {
+                                            chosenFolder = sanitizedTop;
+                                            sourceToCommit = rootDirs[0];
+                                        }
                                     }
-                                    string top = norm.Substring(0, slash);
-                                    if (singleTopDir == null) singleTopDir = top;
-                                    else if (!string.Equals(singleTopDir, top, StringComparison.OrdinalIgnoreCase))
+                                    else
                                     {
-                                        hasMultipleOrRootFiles = true;
-                                        break;
+                                        // Unwrap protected/invalid top-level folder name into a safe folder name
+                                        sourceToCommit = rootDirs[0];
                                     }
                                 }
 
-                                bool extractToPluginsRoot = !hasMultipleOrRootFiles && !string.IsNullOrEmpty(singleTopDir) &&
-                                                            !string.Equals(singleTopDir, "plugins", StringComparison.OrdinalIgnoreCase) &&
-                                                            !string.Equals(singleTopDir, "BepInEx", StringComparison.OrdinalIgnoreCase);
-                                string extractBase = extractToPluginsRoot ? pluginsRoot : Path.Combine(pluginsRoot, safeName);
-                                targetModDir = extractToPluginsRoot ? Path.Combine(pluginsRoot, singleTopDir) : extractBase;
-                                Directory.CreateDirectory(extractBase);
-                                string fullBase = Path.GetFullPath(extractBase);
-                                if (!fullBase.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
-                                    fullBase += Path.DirectorySeparatorChar;
-
-                                int extractedCount = 0;
-                                foreach (var entry in archive.Entries)
+                                if (!InGameModManager.TryBuildSafePluginSubdir(pluginsRoot, chosenFolder, out targetModDir, out string pathErr))
                                 {
-                                    string norm = (entry.FullName ?? "").Replace('\\', '/').TrimStart('/');
-                                    if (string.IsNullOrEmpty(norm) || norm.EndsWith("/", StringComparison.Ordinal)) continue;
-                                    if (norm.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase) || norm.EndsWith(".DS_Store", StringComparison.OrdinalIgnoreCase)) continue;
-                                    string destPath = Path.GetFullPath(Path.Combine(extractBase, norm));
-                                    if (!destPath.StartsWith(fullBase, StringComparison.OrdinalIgnoreCase)) continue;
-                                    string destParent = Path.GetDirectoryName(destPath);
-                                    if (!string.IsNullOrEmpty(destParent)) Directory.CreateDirectory(destParent);
-                                    entry.ExtractToFile(destPath, true);
-                                    extractedCount++;
+                                    SilksongMobileAPIPlugin.LogDiagnosticWarn($"[NativeModMenu] Rejected mod ZIP import: {pathErr}");
+                                    if (InGameModManager.Instance != null)
+                                        InGameModManager.Instance.GlobalStatusMessage = $"Import rejected: {pathErr}";
+                                    return;
                                 }
+
+                                if (hotLoad && !InGameModManager.ValidateExtractedModCompatibility(sourceToCommit, out string compatErr))
+                                {
+                                    SilksongMobileAPIPlugin.LogDiagnosticWarn($"[NativeModMenu] Rejected incompatible mod ZIP '{Path.GetFileName(pickedPath)}': {compatErr}");
+                                    if (InGameModManager.Instance != null)
+                                        InGameModManager.Instance.GlobalStatusMessage = $"Import rejected: {compatErr}";
+                                    return;
+                                }
+
+                                int extractedCount = Directory.GetFiles(sourceToCommit, "*", SearchOption.AllDirectories).Length;
+                                InGameModManager.ReplaceDirectoryFromStaging(sourceToCommit, targetModDir);
                                 SilksongMobileAPIPlugin.LogDiagnosticInfo($"[NativeModMenu] Imported mod ZIP '{Path.GetFileName(pickedPath)}' ({extractedCount} files) into '{targetModDir}'.");
+                            }
+                            finally
+                            {
+                                if (Directory.Exists(importStaging))
+                                {
+                                    try { Directory.Delete(importStaging, true); } catch { }
+                                }
                             }
                         }
                         else if (ext == ".dll")
                         {
-                            targetModDir = Path.Combine(pluginsRoot, safeName);
-                            Directory.CreateDirectory(targetModDir);
-                            string destDll = Path.Combine(targetModDir, Path.GetFileName(pickedPath));
-                            File.Copy(pickedPath, destDll, true);
-                            SilksongMobileAPIPlugin.LogDiagnosticInfo($"[NativeModMenu] Imported mod DLL '{Path.GetFileName(pickedPath)}' into '{targetModDir}'.");
+                            if (!InGameModManager.TryBuildSafePluginSubdir(pluginsRoot, safeName, out targetModDir, out string pathErr))
+                            {
+                                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[NativeModMenu] Rejected mod DLL import: {pathErr}");
+                                if (InGameModManager.Instance != null)
+                                    InGameModManager.Instance.GlobalStatusMessage = $"Import rejected: {pathErr}";
+                                return;
+                            }
+                            string dllStaging = Path.Combine(pluginsRoot, ".import_dll_tmp_" + DateTime.UtcNow.Ticks);
+                            try
+                            {
+                                Directory.CreateDirectory(dllStaging);
+                                string safeDllFile = InGameModManager.SanitizeModFolderSegment(Path.GetFileNameWithoutExtension(pickedPath), safeName) + ".dll";
+                                string stagedDll = Path.Combine(dllStaging, safeDllFile);
+                                File.Copy(pickedPath, stagedDll, true);
+                                if (hotLoad && !InGameModManager.ValidateExtractedModCompatibility(dllStaging, out string compatErr))
+                                {
+                                    SilksongMobileAPIPlugin.LogDiagnosticWarn($"[NativeModMenu] Rejected incompatible mod DLL '{Path.GetFileName(pickedPath)}': {compatErr}");
+                                    if (InGameModManager.Instance != null)
+                                        InGameModManager.Instance.GlobalStatusMessage = $"Import rejected: {compatErr}";
+                                    return;
+                                }
+                                InGameModManager.ReplaceDirectoryFromStaging(dllStaging, targetModDir);
+                                SilksongMobileAPIPlugin.LogDiagnosticInfo($"[NativeModMenu] Imported mod DLL '{safeDllFile}' into '{targetModDir}'.");
+                            }
+                            finally
+                            {
+                                if (Directory.Exists(dllStaging))
+                                {
+                                    try { Directory.Delete(dllStaging, true); } catch { }
+                                }
+                            }
                         }
                         else
                         {
@@ -4019,8 +4198,32 @@ namespace SilksongMobileAPI
     /// </summary>
     public static class IrisRemoteUpdater
     {
-        public const string CurrentVersionText = "2.9.9.7";
+        public const string CurrentVersionText = "2.9.9.8";
         private const string DefaultManifestUrl = "https://raw.githubusercontent.com/loreMx0/SilksongMobileAPI/main/00_IRIS/plugin.json";
+
+        private static readonly string[] AllowedUpdateHosts =
+        {
+            "raw.githubusercontent.com",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "gist.githubusercontent.com"
+        };
+
+        private static bool IsAllowedUpdateUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out Uri uri)) return false;
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.IsNullOrEmpty(uri.UserInfo)) return false;
+            string host = uri.Host ?? "";
+            for (int i = 0; i < AllowedUpdateHosts.Length; i++)
+            {
+                if (string.Equals(host, AllowedUpdateHosts[i], StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
 
         private static string AppendCacheBuster(string url)
         {
@@ -4107,7 +4310,14 @@ namespace SilksongMobileAPI
         private static string GetManifestUrl()
         {
             string cfgUrl = SilksongMobileAPIPlugin.CfgRemoteManifestUrl?.Value;
-            return !string.IsNullOrWhiteSpace(cfgUrl) ? cfgUrl.Trim() : DefaultManifestUrl;
+            if (!string.IsNullOrWhiteSpace(cfgUrl))
+            {
+                string trimmed = cfgUrl.Trim();
+                if (IsAllowedUpdateUrl(trimmed))
+                    return trimmed;
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[RemoteUpdater] Rejected untrusted RemoteManifestUrl '{trimmed}'; falling back to default HTTPS GitHub manifest.");
+            }
+            return DefaultManifestUrl;
         }
 
         /// <summary>
@@ -4640,7 +4850,88 @@ namespace SilksongMobileAPI
             }
 
             string manifestUrl = GetManifestUrl();
-            string dllUrl = AppendCacheBuster(GetDllUrlFromManifest(manifestUrl));
+            string rawDllUrl = GetDllUrlFromManifest(manifestUrl);
+            if (!IsAllowedUpdateUrl(manifestUrl) || !IsAllowedUpdateUrl(rawDllUrl))
+            {
+                StatusMessage = "Update aborted: update URL failed HTTPS host validation.";
+                ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[RemoteUpdater] Blocked untrusted update URLs (manifest='{manifestUrl}', dll='{rawDllUrl}').");
+                IsDownloading = false;
+                try { onDone?.Invoke(); } catch { }
+                yield break;
+            }
+
+            // Step 1: Fetch and validate plugin.json FIRST (fail-closed on missing manifest or SHA-256)
+            ShowUpdatingOverlay("UPDATING IRIS...", "Verifying remote manifest...", 0.03f, false);
+            string manifestJson = null;
+            string expectedSha = null;
+            using (UnityWebRequest mReq = UnityWebRequest.Get(AppendCacheBuster(manifestUrl)))
+            {
+                mReq.timeout = 12;
+                mReq.SetRequestHeader("Cache-Control", "no-cache");
+                var mop = mReq.SendWebRequest();
+                while (!mop.isDone) yield return null;
+                if (mReq.result == UnityWebRequest.Result.Success && mReq.downloadHandler != null)
+                {
+                    string txt = mReq.downloadHandler.text ?? "";
+                    if (txt.Contains("\"EntryDLL\"")) manifestJson = txt;
+                }
+            }
+
+            if (string.IsNullOrEmpty(manifestJson))
+            {
+                StatusMessage = "Update aborted: could not fetch valid remote plugin.json manifest.";
+                ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
+                SilksongMobileAPIPlugin.LogDiagnosticWarn("[RemoteUpdater] Aborted update: failed to fetch valid plugin.json before download.");
+                IsDownloading = false;
+                try { onDone?.Invoke(); } catch { }
+                yield break;
+            }
+
+            var shaMatch = System.Text.RegularExpressions.Regex.Match(manifestJson, "\"Sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
+            if (!shaMatch.Success)
+            {
+                StatusMessage = "Update aborted: remote manifest is missing a valid SHA-256 checksum.";
+                ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
+                SilksongMobileAPIPlugin.LogDiagnosticWarn("[RemoteUpdater] Aborted update: remote plugin.json omitted a valid 64-hex Sha256 field.");
+                IsDownloading = false;
+                try { onDone?.Invoke(); } catch { }
+                yield break;
+            }
+            expectedSha = shaMatch.Groups[1].Value;
+
+            // Cross-check manifest version against the approved RemoteVersionText to prevent TOCTOU swaps
+            string fetchedName = ExtractJsonNameField(manifestJson);
+            string fetchedVerField = "";
+            var verFieldMatch = System.Text.RegularExpressions.Regex.Match(manifestJson, "\"Version\"\\s*:\\s*\"([^\"]+)\"");
+            if (verFieldMatch.Success) fetchedVerField = verFieldMatch.Groups[1].Value;
+            if (!TryParseVersionString(!string.IsNullOrEmpty(fetchedVerField) ? fetchedVerField : fetchedName, out Version fetchedVer, out string fetchedClean))
+            {
+                StatusMessage = "Update aborted: could not parse version from remote manifest.";
+                ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
+                SilksongMobileAPIPlugin.LogDiagnosticWarn("[RemoteUpdater] Aborted update: unparseable version in remote plugin.json.");
+                IsDownloading = false;
+                try { onDone?.Invoke(); } catch { }
+                yield break;
+            }
+            if (!string.IsNullOrEmpty(RemoteVersionText) &&
+                TryParseVersionString(RemoteVersionText, out Version approvedVer, out _) &&
+                fetchedVer != approvedVer)
+            {
+                StatusMessage = $"Update aborted: remote version changed ({RemoteVersionText} -> {fetchedClean}). Check for updates again.";
+                ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[RemoteUpdater] Version mismatch between check ({RemoteVersionText}) and download ({fetchedClean}).");
+                RemoteVersionText = fetchedClean;
+                IsDownloading = false;
+                try { onDone?.Invoke(); } catch { }
+                yield break;
+            }
+            if (string.IsNullOrEmpty(RemoteVersionText))
+                RemoteVersionText = fetchedClean;
+            ParseManifestHighlights(manifestJson);
+
+            // Step 2: Download IRIS.dll
+            string dllUrl = AppendCacheBuster(rawDllUrl);
             byte[] dllBytes = null;
             using (UnityWebRequest req = UnityWebRequest.Get(dllUrl))
             {
@@ -4680,53 +4971,42 @@ namespace SilksongMobileAPI
                 yield break;
             }
 
-            // Fetch latest plugin.json so the local manifest version stays synchronized with IRIS.dll
-            // and verify SHA-256 integrity before touching the installed binary when Sha256 is published.
-            string manifestJson = null;
-            using (UnityWebRequest mReq = UnityWebRequest.Get(AppendCacheBuster(manifestUrl)))
+            // Step 3: Verify SHA-256 of downloaded bytes against manifest (fail-closed)
+            string actualSha;
+            using (var sha256 = System.Security.Cryptography.SHA256.Create())
             {
-                mReq.timeout = 12;
-                var mop = mReq.SendWebRequest();
-                while (!mop.isDone) yield return null;
-                if (mReq.result == UnityWebRequest.Result.Success && mReq.downloadHandler != null)
-                {
-                    string txt = mReq.downloadHandler.text ?? "";
-                    if (txt.Contains("\"EntryDLL\"")) manifestJson = txt;
-                }
+                byte[] hashBytes = sha256.ComputeHash(dllBytes);
+                actualSha = BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
             }
-
-            if (!string.IsNullOrEmpty(manifestJson))
+            if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
             {
-                ParseManifestHighlights(manifestJson);
-                var shaMatch = System.Text.RegularExpressions.Regex.Match(manifestJson, "\"Sha256\"\\s*:\\s*\"([0-9a-fA-F]{64})\"");
-                if (shaMatch.Success)
-                {
-                    string expectedSha = shaMatch.Groups[1].Value;
-                    string actualSha;
-                    using (var sha256 = System.Security.Cryptography.SHA256.Create())
-                    {
-                        byte[] hashBytes = sha256.ComputeHash(dllBytes);
-                        actualSha = BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
-                    }
-                    if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
-                    {
-                        StatusMessage = "Update aborted: IRIS.dll SHA-256 checksum mismatch.";
-                        ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
-                        SilksongMobileAPIPlugin.LogDiagnosticWarn($"[RemoteUpdater] SHA-256 mismatch! Expected {expectedSha}, got {actualSha}.");
-                        IsDownloading = false;
-                        try { onDone?.Invoke(); } catch { }
-                        yield break;
-                    }
-                    SilksongMobileAPIPlugin.LogDiagnosticInfo($"[RemoteUpdater] Verified IRIS.dll SHA-256 ({actualSha.Substring(0, 12)}...).");
-                }
+                StatusMessage = "Update aborted: IRIS.dll SHA-256 checksum mismatch.";
+                ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
+                SilksongMobileAPIPlugin.LogDiagnosticWarn($"[RemoteUpdater] SHA-256 mismatch! Expected {expectedSha}, got {actualSha}.");
+                IsDownloading = false;
+                try { onDone?.Invoke(); } catch { }
+                yield break;
             }
+            SilksongMobileAPIPlugin.LogDiagnosticInfo($"[RemoteUpdater] Verified IRIS.dll SHA-256 ({actualSha.Substring(0, 12)}...).");
 
+            string dllPath = Path.Combine(irisDir, "IRIS.dll");
+            string tmpPath = Path.Combine(irisDir, "IRIS.dll.tmp");
+            string bakPath = Path.Combine(irisDir, "IRIS.dll.bak");
             try
             {
-                string dllPath = Path.Combine(irisDir, "IRIS.dll");
-                string tmpPath = Path.Combine(irisDir, "IRIS.dll.tmp");
-                string bakPath = Path.Combine(irisDir, "IRIS.dll.bak");
                 File.WriteAllBytes(tmpPath, dllBytes);
+
+                // Re-hash tmpPath on disk before touching the installed IRIS.dll
+                string diskSha;
+                using (var fs = File.OpenRead(tmpPath))
+                using (var sha256 = System.Security.Cryptography.SHA256.Create())
+                {
+                    byte[] diskHash = sha256.ComputeHash(fs);
+                    diskSha = BitConverter.ToString(diskHash).Replace("-", "").ToLowerInvariant();
+                }
+                if (!string.Equals(diskSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Written IRIS.dll.tmp failed disk SHA-256 verification.");
+
                 if (File.Exists(dllPath))
                 {
                     File.Copy(dllPath, bakPath, true);
@@ -4735,10 +5015,17 @@ namespace SilksongMobileAPI
                     File.Delete(dllPath);
                 }
                 File.Move(tmpPath, dllPath);
-                if (!string.IsNullOrEmpty(manifestJson))
+
+                string manifestPath = Path.Combine(irisDir, "plugin.json");
+                string manifestTmp = Path.Combine(irisDir, "plugin.json.tmp");
+                try
                 {
-                    try { File.WriteAllText(Path.Combine(irisDir, "plugin.json"), manifestJson); } catch { }
+                    File.WriteAllText(manifestTmp, manifestJson);
+                    if (File.Exists(manifestPath)) File.Delete(manifestPath);
+                    File.Move(manifestTmp, manifestPath);
                 }
+                catch { }
+
                 UpdateAppliedPendingRestart = true;
                 IsUpdateAvailable = false;
                 StatusMessage = $"Updated to IRIS v{RemoteVersionText} ({dllBytes.Length / 1024} KB)! Restart game to apply.";
@@ -4748,11 +5035,13 @@ namespace SilksongMobileAPI
             catch (Exception ex)
             {
                 // Roll back from .bak if the old DLL was deleted before Move completed
-                string dllPathRb = Path.Combine(irisDir, "IRIS.dll");
-                string bakPathRb = Path.Combine(irisDir, "IRIS.dll.bak");
-                if (!File.Exists(dllPathRb) && File.Exists(bakPathRb))
+                if (!File.Exists(dllPath) && File.Exists(bakPath))
                 {
-                    try { File.Copy(bakPathRb, dllPathRb, true); } catch { }
+                    try { File.Copy(bakPath, dllPath, true); } catch { }
+                }
+                if (File.Exists(tmpPath))
+                {
+                    try { File.Delete(tmpPath); } catch { }
                 }
                 StatusMessage = $"Install error: {ex.Message}";
                 ShowUpdatingOverlay("IRIS UPDATE FAILED", StatusMessage, 0f, true, new Color(1f, 0.45f, 0.45f, 1f));
@@ -5530,15 +5819,18 @@ namespace SilksongMobileAPI
 
                 if (catalogMatch == null && !string.IsNullOrEmpty(missing.Author) && !string.IsNullOrEmpty(missing.PackageName))
                 {
-                    // Construct direct catalog item from profile entry metadata + dependencies so it downloads even if catalog search missed
+                    // Construct direct catalog item from sanitized profile entry metadata + dependencies so it downloads even if catalog search missed
+                    string cleanAuthor = InGameModManager.SanitizeModFolderSegment(missing.Author, "UnknownAuthor");
+                    string cleanPkg = InGameModManager.SanitizeModFolderSegment(missing.PackageName, "Mod");
+                    string cleanVer = InGameModManager.SanitizeModFolderSegment(!string.IsNullOrEmpty(missing.Version) ? missing.Version : "1.0.0", "1.0.0");
                     catalogMatch = new OnlineModCatalogItem
                     {
-                        Author = missing.Author,
-                        PackageName = missing.PackageName,
-                        FullName = $"{missing.Author}-{missing.PackageName}",
-                        DisplayTitle = missing.DisplayName ?? missing.PackageName,
-                        Version = !string.IsNullOrEmpty(missing.Version) ? missing.Version : "1.0.0",
-                        DownloadUrl = $"https://thunderstore.io/package/download/{missing.Author}/{missing.PackageName}/{missing.Version}/",
+                        Author = cleanAuthor,
+                        PackageName = cleanPkg,
+                        FullName = $"{cleanAuthor}-{cleanPkg}",
+                        DisplayTitle = missing.DisplayName ?? cleanPkg,
+                        Version = cleanVer,
+                        DownloadUrl = $"https://thunderstore.io/package/download/{Uri.EscapeDataString(cleanAuthor)}/{Uri.EscapeDataString(cleanPkg)}/{Uri.EscapeDataString(cleanVer)}/",
                         IsCompatible = true,
                         Dependencies = missing.Dependencies ?? new List<string>()
                     };

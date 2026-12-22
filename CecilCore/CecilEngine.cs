@@ -127,7 +127,7 @@ namespace SilksongMobileAPI.CecilCore
 
         // Explicit per-build cache folder tag (HybridCLR Assembly.Load(byte[]) returns Guid.Empty for ModuleVersionId,
         // which previously froze the folder at .cecil_cache_00000000 and served stale pre-rewrite mod DLLs across updates).
-        private const string CacheVersionTag = "v29902";
+        private const string CacheVersionTag = "v29908";
         private static readonly string CacheFolderName = ".cecil_cache_" + CacheVersionTag;
 
         /// <summary>
@@ -4251,24 +4251,6 @@ namespace SilksongMobileAPI.CecilCore
                         {
                             var m = _harmonyBridgeType.GetMethod("TypeIsSubclassOfSafe", BindingFlags.Static | BindingFlags.Public);
                             if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
-                        }
-                        // Shim System.Reflection.FieldInfo.GetValue(object) and SetValue(object, object)
-                        // to bypass AOT MonoField.GetValue/SetValue's native DeclaringType.IsAssignableFrom(obj.GetType()) SIGSEGV on IL2CPP/HybridCLR.
-                        if (declFull == "System.Reflection.FieldInfo" && _harmonyBridgeType != null &&
-                            (ins.OpCode == OpCodes.Call || (ins.OpCode == OpCodes.Callvirt && ins.Previous?.OpCode != OpCodes.Constrained)))
-                        {
-                            if (mName == "GetValue" && mr.Parameters.Count == 1 && mr.Parameters[0].ParameterType.FullName == "System.Object")
-                            {
-                                var m = _harmonyBridgeType.GetMethod("FieldGetValueSafe", BindingFlags.Static | BindingFlags.Public);
-                                if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
-                            }
-                            if (mName == "SetValue" && mr.Parameters.Count == 2 &&
-                                mr.Parameters[0].ParameterType.FullName == "System.Object" &&
-                                mr.Parameters[1].ParameterType.FullName == "System.Object")
-                            {
-                                var m = _harmonyBridgeType.GetMethod("FieldSetValueSafe", BindingFlags.Static | BindingFlags.Public);
-                                if (m != null) { ins.OpCode = OpCodes.Call; ins.Operand = mod.ImportReference(m); count++; continue; }
-                            }
                         }
                         // Shim Collider2D.CreateMesh(3) and ColorUtility.ToHtmlStringRGB/RGBA
                         if (declFull == "UnityEngine.Collider2D" && mName == "CreateMesh" && mr.Parameters.Count == 3 &&
