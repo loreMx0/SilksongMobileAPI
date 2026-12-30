@@ -1,0 +1,22 @@
+.
+├── AeternalEverwatcher.csproj
+├── AeternalEverwatcherPlugin.cs
+├── AeternalEverwatcher.sln
+├── CustomBehaviour.cs
+├── Directory.Build.props
+├── eternal.txt
+├── Helpers.cs
+├── launch.bat
+├── nuget.config
+├── PatchesLikeFromEldenRing.cs
+├── Pools.cs
+├── ProjectileMover.cs
+├── README.md
+├── Settings.cs
+├── SilksongPath.props
+├── StateData.cs
+└── thunderstore
+    ├── icon.png
+    └── thunderstore.toml
+
+2 directories, 18 files

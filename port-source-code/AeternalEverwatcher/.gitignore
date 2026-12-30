@@ -1,0 +1,28 @@
+bin/
+obj/
+/packages/
+riderModule.iml
+# >>> push_mod.sh managed block >>>
+# build output / IDE
+bin/
+obj/
+.vs/
+.idea/
+.tmp_build/
+*.user
+*.suo
+# logs / archives / backups
+*.log
+*.zip
+*.bak
+# secrets
+.env
+# binaries (game/reference DLLs must not be published; use --keep-dlls to include)
+*.dll
+*.pdb
+# scripts
+*.sh
+*.bash
+*.bat
+*.cmd
+# <<< push_mod.sh managed block <<<

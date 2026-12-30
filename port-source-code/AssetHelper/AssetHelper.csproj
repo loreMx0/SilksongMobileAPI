@@ -1,0 +1,94 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>AssetHelper</AssemblyName>
+    <RootNamespace>Silksong.AssetHelper</RootNamespace>
+    <Version>1.3.3.0</Version>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);CS0436;CS0618;MSB3277</NoWarn>
+  </PropertyGroup>
+
+  <!-- Automatically detect if Unity.Addressables.dll & Unity.ResourceManager.dll are present -->
+  <PropertyGroup Condition="(Exists('Assemblies/Unity.Addressables.dll') Or Exists('lib/Unity.Addressables.dll') Or Exists('libs/Unity.Addressables.dll')) And (Exists('Assemblies/Unity.ResourceManager.dll') Or Exists('lib/Unity.ResourceManager.dll') Or Exists('libs/Unity.ResourceManager.dll'))">
+    <DefineConstants>$(DefineConstants);HAS_ADDRESSABLES_DLL</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Automatically detect if AssetHelperLib.dll & AssetsTools.NET.dll are present -->
+  <PropertyGroup Condition="(Exists('AssetHelperLib.dll') Or Exists('lib/AssetHelperLib.dll') Or Exists('libs/AssetHelperLib.dll') Or Exists('Assemblies/AssetHelperLib.dll')) And (Exists('AssetsTools.NET.dll') Or Exists('lib/AssetsTools.NET.dll') Or Exists('libs/AssetsTools.NET.dll') Or Exists('Assemblies/AssetsTools.NET.dll'))">
+    <DefineConstants>$(DefineConstants);HAS_ASSETHELPERLIB_DLL</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Core BepInEx & Harmony -->
+    <Reference Include="BepInEx">
+      <HintPath Condition="Exists('lib/BepInEx.dll')">lib/BepInEx.dll</HintPath>
+      <HintPath Condition="!Exists('lib/BepInEx.dll') And Exists('libs/BepInEx.dll')">libs/BepInEx.dll</HintPath>
+      <HintPath Condition="!Exists('lib/BepInEx.dll') And !Exists('libs/BepInEx.dll')">Assemblies/BepInEx.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath Condition="Exists('lib/0Harmony.dll')">lib/0Harmony.dll</HintPath>
+      <HintPath Condition="!Exists('lib/0Harmony.dll') And Exists('libs/0Harmony.dll')">libs/0Harmony.dll</HintPath>
+      <HintPath Condition="!Exists('lib/0Harmony.dll') And !Exists('libs/0Harmony.dll')">Assemblies/0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Core Unity -->
+    <Reference Include="UnityEngine">
+      <HintPath Condition="Exists('Assemblies/UnityEngine.dll')">Assemblies/UnityEngine.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/UnityEngine.dll') And Exists('lib/UnityEngine.dll')">lib/UnityEngine.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/UnityEngine.dll') And !Exists('lib/UnityEngine.dll')">libs/UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath Condition="Exists('Assemblies/UnityEngine.CoreModule.dll')">Assemblies/UnityEngine.CoreModule.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/UnityEngine.CoreModule.dll') And Exists('lib/UnityEngine.CoreModule.dll')">lib/UnityEngine.CoreModule.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/UnityEngine.CoreModule.dll') And !Exists('lib/UnityEngine.CoreModule.dll')">libs/UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Optional Unity modules (automatically linked if present in Assemblies/, lib/, or libs/) -->
+    <Reference Include="UnityEngine.AssetBundleModule" Condition="Exists('Assemblies/UnityEngine.AssetBundleModule.dll') Or Exists('lib/UnityEngine.AssetBundleModule.dll') Or Exists('libs/UnityEngine.AssetBundleModule.dll')">
+      <HintPath Condition="Exists('Assemblies/UnityEngine.AssetBundleModule.dll')">Assemblies/UnityEngine.AssetBundleModule.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/UnityEngine.AssetBundleModule.dll') And Exists('lib/UnityEngine.AssetBundleModule.dll')">lib/UnityEngine.AssetBundleModule.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/UnityEngine.AssetBundleModule.dll') And !Exists('lib/UnityEngine.AssetBundleModule.dll')">libs/UnityEngine.AssetBundleModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UnityWebRequestModule" Condition="Exists('Assemblies/UnityEngine.UnityWebRequestModule.dll') Or Exists('lib/UnityEngine.UnityWebRequestModule.dll') Or Exists('libs/UnityEngine.UnityWebRequestModule.dll')">
+      <HintPath Condition="Exists('Assemblies/UnityEngine.UnityWebRequestModule.dll')">Assemblies/UnityEngine.UnityWebRequestModule.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/UnityEngine.UnityWebRequestModule.dll') And Exists('lib/UnityEngine.UnityWebRequestModule.dll')">lib/UnityEngine.UnityWebRequestModule.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/UnityEngine.UnityWebRequestModule.dll') And !Exists('lib/UnityEngine.UnityWebRequestModule.dll')">libs/UnityEngine.UnityWebRequestModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Unity.Addressables" Condition="Exists('Assemblies/Unity.Addressables.dll') Or Exists('lib/Unity.Addressables.dll') Or Exists('libs/Unity.Addressables.dll')">
+      <HintPath Condition="Exists('Assemblies/Unity.Addressables.dll')">Assemblies/Unity.Addressables.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/Unity.Addressables.dll') And Exists('lib/Unity.Addressables.dll')">lib/Unity.Addressables.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/Unity.Addressables.dll') And !Exists('lib/Unity.Addressables.dll')">libs/Unity.Addressables.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Unity.ResourceManager" Condition="Exists('Assemblies/Unity.ResourceManager.dll') Or Exists('lib/Unity.ResourceManager.dll') Or Exists('libs/Unity.ResourceManager.dll')">
+      <HintPath Condition="Exists('Assemblies/Unity.ResourceManager.dll')">Assemblies/Unity.ResourceManager.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/Unity.ResourceManager.dll') And Exists('lib/Unity.ResourceManager.dll')">lib/Unity.ResourceManager.dll</HintPath>
+      <HintPath Condition="!Exists('Assemblies/Unity.ResourceManager.dll') And !Exists('lib/Unity.ResourceManager.dll')">libs/Unity.ResourceManager.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- AssetHelperLib & AssetsTools.NET (automatically linked if present) -->
+    <Reference Include="AssetHelperLib" Condition="Exists('AssetHelperLib.dll') Or Exists('lib/AssetHelperLib.dll') Or Exists('libs/AssetHelperLib.dll') Or Exists('Assemblies/AssetHelperLib.dll')">
+      <HintPath Condition="Exists('AssetHelperLib.dll')">AssetHelperLib.dll</HintPath>
+      <HintPath Condition="!Exists('AssetHelperLib.dll') And Exists('lib/AssetHelperLib.dll')">lib/AssetHelperLib.dll</HintPath>
+      <HintPath Condition="!Exists('AssetHelperLib.dll') And !Exists('lib/AssetHelperLib.dll') And Exists('libs/AssetHelperLib.dll')">libs/AssetHelperLib.dll</HintPath>
+      <HintPath Condition="!Exists('AssetHelperLib.dll') And !Exists('lib/AssetHelperLib.dll') And !Exists('libs/AssetHelperLib.dll')">Assemblies/AssetHelperLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="AssetsTools.NET" Condition="Exists('AssetsTools.NET.dll') Or Exists('lib/AssetsTools.NET.dll') Or Exists('libs/AssetsTools.NET.dll') Or Exists('Assemblies/AssetsTools.NET.dll')">
+      <HintPath Condition="Exists('AssetsTools.NET.dll')">AssetsTools.NET.dll</HintPath>
+      <HintPath Condition="!Exists('AssetsTools.NET.dll') And Exists('lib/AssetsTools.NET.dll')">lib/AssetsTools.NET.dll</HintPath>
+      <HintPath Condition="!Exists('AssetsTools.NET.dll') And !Exists('lib/AssetsTools.NET.dll') And Exists('libs/AssetsTools.NET.dll')">libs/AssetsTools.NET.dll</HintPath>
+      <HintPath Condition="!Exists('AssetsTools.NET.dll') And !Exists('lib/AssetsTools.NET.dll') And !Exists('libs/AssetsTools.NET.dll')">Assemblies/AssetsTools.NET.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

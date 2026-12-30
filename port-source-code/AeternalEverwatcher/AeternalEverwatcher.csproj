@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>AeternalEverwatcher</AssemblyName>
+    <Version>0.1.0</Version>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);LOCAL_ANDROID_BUILD</DefineConstants>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <NoWarn>$(NoWarn);CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;MSB3277;MSB3270</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="/home/btw/Projects/lib/*.dll" Exclude="/home/btw/Projects/lib/MMHOOK_*.dll;/home/btw/Projects/lib/MonoMod*.dll;/home/btw/Projects/lib/Mono.Cecil*.dll;/home/btw/Projects/lib/System.IO.Compression.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

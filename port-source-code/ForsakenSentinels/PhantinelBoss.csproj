@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>PhantinelBoss</AssemblyName>
+    <RootNamespace>PhantinelBoss</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <NoWarn>$(NoWarn);CS0169;CS0414;CS0649;CS0618;CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625;MSB3277;MSB3270</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="/home/btw/Projects/lib/*.dll" Exclude="/home/btw/Projects/lib/MMHOOK_*.dll;/home/btw/Projects/lib/MonoMod*.dll;/home/btw/Projects/lib/Mono.Cecil*.dll;/home/btw/Projects/lib/System*.dll;/home/btw/Projects/lib/mscorlib.dll;/home/btw/Projects/lib/netstandard.dll;/home/btw/Projects/lib/Mono.Security.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

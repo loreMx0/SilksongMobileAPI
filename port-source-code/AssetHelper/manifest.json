@@ -1,0 +1,9 @@
+{
+  "name": "AssetHelper",
+  "version_number": "1.3.2",
+  "website_url": "https://github.com/silksong-modding/Silksong.AssetHelper",
+  "description": "Android HybridCLR port of Silksong.AssetHelper for loading base game non-scene and scene assets.",
+  "dependencies": [
+    "BepInEx-BepInExPack_Silksong-5.4.2304"
+  ]
+}

@@ -1,0 +1,29 @@
+# Build output / IDE
+bin/
+obj/
+BuildOut/
+dist_BepInEx_plugins/
+.vs/
+.idea/
+.tmp_build/
+*.user
+*.suo
+
+# Logs / archives / backups / notes
+*.log
+*.zip
+*.bak
+*.txt
+
+# Secrets
+.env
+
+# Binaries (PC and reference DLLs must not be published)
+*.dll
+*.pdb
+
+# Build scripts
+*.sh
+*.bash
+*.bat
+*.cmd

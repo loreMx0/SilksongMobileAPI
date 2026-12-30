@@ -1,0 +1,9 @@
+{
+  "Name": "AeternalEverwatcher",
+  "EntryDLL": "AeternalEverwatcher.dll",
+  "DepDLLs": [],
+  "DepPlugins": [
+    "AssetHelper",
+    "Silksong.FsmUtil"
+  ]
+}

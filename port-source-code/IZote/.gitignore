@@ -1,0 +1,30 @@
+# Build output / IDE
+bin/
+obj/
+BuildOut/
+dist_*/
+References/
+.vs/
+.idea/
+.tmp_build/
+*.user
+*.suo
+
+# Logs / archives / backups / notes
+*.log
+*.zip
+*.bak
+*.txt
+
+# Secrets
+.env
+
+# Binaries
+*.dll
+*.pdb
+
+# Build scripts
+*.sh
+*.bash
+*.bat
+*.cmd
